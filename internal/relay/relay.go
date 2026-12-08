@@ -1,0 +1,102 @@
+// Package relay runs the private mailbox.
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/eventstore/boltdb"
+	"fiatjaf.com/nostr/khatru"
+	"fmt"
+	"github.com/rschristopher/pi-nostr/internal/config"
+	"github.com/rschristopher/pi-nostr/internal/policy"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// logf writes one timestamped line to the relay log.
+func logf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "agent-to-nostr-relay: %s %s\n",
+		time.Now().UTC().Format(time.RFC3339), fmt.Sprintf(format, args...))
+}
+
+// summarize describes an event for the log without dumping its content.
+func summarize(event nostr.Event) string {
+	var to []string
+	for _, tag := range event.Tags {
+		if len(tag) >= 2 && tag[0] == "p" {
+			if len(to) >= 2 {
+				break
+			}
+			to = append(to, tag[1])
+		}
+	}
+	return fmt.Sprintf("id=%s.. kind=%d from=%s.. to=%v", event.ID.Hex()[:12], event.Kind, event.PubKey.Hex()[:12], to)
+}
+
+// Start opens the database and returns the relay handler. Call Close when it stops.
+func Start(configPath, dbPath string) (*khatru.Relay, *boltdb.BoltBackend, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		return nil, nil, err
+	}
+	db := &boltdb.BoltBackend{Path: dbPath}
+	if err := db.Init(); err != nil {
+		return nil, nil, err
+	}
+	server := khatru.NewRelay()
+	server.Info.Name = "private mailbox"
+	server.Info.Description = "Private mailbox for one computer and one phone."
+	server.UseEventstore(db, 500)
+	// Log every subscription filter that arrives. On a private mailbox this
+	// is a short list, and it is the only way to see what clients ask for.
+	server.OnRequest = func(ctx context.Context, filter nostr.Filter) (bool, string) {
+		raw, err := json.Marshal(filter)
+		if err == nil {
+			logf("query %s", raw)
+		}
+		return false, ""
+	}
+	server.OnEvent = func(ctx context.Context, event nostr.Event) (bool, string) {
+		file, err := config.Load(configPath)
+		if err != nil {
+			return true, "blocked: config is unreadable"
+		}
+		accepted := map[string]struct{}{}
+		for _, pk := range file.AcceptedPubkeys {
+			accepted[pk] = struct{}{}
+		}
+		ok, msg := policy.Allow(event, accepted)
+		if !ok {
+			logf("reject %s: %s", summarize(event), msg)
+			return true, msg
+		}
+		logf("store %s", summarize(event))
+		return false, ""
+	}
+	return server, db, nil
+}
+
+// Listen serves the relay on the address in the config. The address must be 127.0.0.1.
+func Listen(configPath string) error {
+	file, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	addr, err := config.ListenAddr(file.Relay)
+	if err != nil {
+		return err
+	}
+	dbPath := filepath.Join(filepath.Dir(configPath), "relay.db")
+	server, db, err := Start(configPath, dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	fmt.Fprintf(os.Stderr, "agent-to-nostr-relay listening on %s\n", file.Relay)
+	if err := http.ListenAndServe(addr, server); err != nil {
+		return err
+	}
+	return nil
+}

@@ -1,0 +1,9 @@
+{
+  "name": "nostr-dm-topic-sync",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Syncs the Nostr DMs of one Pi session topic with the local pi-nostr relay.",
+  "dependencies": {
+    "nostr-tools": "2.26.1"
+  }
+}
