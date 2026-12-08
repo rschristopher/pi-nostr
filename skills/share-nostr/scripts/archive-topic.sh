@@ -46,12 +46,13 @@ fi
 echo "Archiving topic: $topic"
 echo "  pubkey: $pubkey"
 
-# Step 1: Update the profile with archived name and file cabinet photo.
-# We publish a kind 0 event with name="[archived] $topic" and picture=file cabinet emoji.
+# Step 1: Update the profile with archived display name and file cabinet photo.
+# The name (@handle) stays as the topic, display_name gets [archived] prefix.
 # The file cabinet emoji is 1f5c4.png.
 profile_json=$(cat <<EOF
 {
-  "name": "[archived] $topic",
+  "name": "$topic",
+  "display_name": "[archived] $topic",
   "picture": "https://github.githubassets.com/images/icons/emoji/unicode/1f5c4.png"
 }
 EOF
