@@ -49,8 +49,8 @@ for topic in $topics; do
     continue
   fi
   
-  # Check if a window with this topic name already exists.
-  existing_window=$(tmux list-windows -F '#I:#W' | grep ":$topic$" | cut -d: -f1 || true)
+  # Check if any window already has pane 0 in this topic's directory.
+  existing_window=$(tmux list-windows -F '#I:#{pane_current_path}' | grep ":$project_home$" | cut -d: -f1 | head -1 || true)
   
   if [ -n "$existing_window" ]; then
     # Window exists. Make sure pane 0 is running pi --continue.
