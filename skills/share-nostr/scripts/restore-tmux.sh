@@ -29,11 +29,17 @@ if [ -z "$topics" ]; then
   exit 0
 fi
 
-# Get the current window index (for reference).
+# Get the current window index and name.
 current_window=$(tmux display-message -p '#I')
+current_window_name=$(tmux display-message -p '#W')
 
 # Create or update a window for each topic.
 for topic in $topics; do
+  # Skip if this is the current window's topic.
+  if [ "$current_window_name" = "$topic" ]; then
+    echo "Skipping $topic: already in this window"
+    continue
+  fi
   topic_dir="$topics_dir/$topic"
   
   # Read the project-home file.
