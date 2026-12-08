@@ -29,8 +29,9 @@ if [ -z "$topics" ]; then
   exit 0
 fi
 
-# Get the current window index (for reference).
-current_window=$(tmux display-message -p '#I')
+created=0
+updated=0
+skipped=0
 
 # Create or update a window for each topic.
 for topic in $topics; do
@@ -39,6 +40,7 @@ for topic in $topics; do
   # Read the project-home file.
   if [ ! -f "$topic_dir/project-home" ]; then
     echo "Skipping $topic: no project-home file"
+    skipped=$((skipped+1))
     continue
   fi
   
@@ -46,6 +48,7 @@ for topic in $topics; do
   
   if [ ! -d "$project_home" ]; then
     echo "Skipping $topic: directory $project_home does not exist"
+    skipped=$((skipped+1))
     continue
   fi
   
@@ -58,7 +61,8 @@ for topic in $topics; do
     
     if [ "$pane0_cmd" != "pi" ]; then
       # Pane 0 is not running pi. Start pi --continue in it.
-      tmux send-keys -t "$existing_window:0.0" "cd '$project_home' && pi --continue" C-m
+      tmux send-keys -t "$existing_window.0" "cd '$project_home' && pi --continue" C-m
+      updated=$((updated+1))
       echo "Updated window $existing_window ($topic): started pi --continue"
     else
       echo "Window $existing_window ($topic) already up to date"
@@ -76,10 +80,10 @@ for topic in $topics; do
     tmux split-window -h -t "$new_window.2" -c "$project_home"
     
     # Start pi --continue in pane 0 (top-left).
-    tmux send-keys -t "$new_window:0.0" "pi --continue" C-m
-    
+    tmux send-keys -t "$new_window.0" "pi --continue" C-m
+    created=$((created+1))
     echo "Created window $new_window ($topic)"
   fi
 done
 
-echo "Done. Restored $(echo "$topics" | wc -l | tr -d ' ') topic windows."
+echo "Done. Created $created, updated $updated, skipped $skipped."

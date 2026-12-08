@@ -36,7 +36,7 @@ The script updates the profile to `[archived] TOPIC` with a file cabinet photo, 
 When the user says "restore tmux windows" or "set up tmux for my topics", run:
 
 ```
-./scripts/restore-tmux.sh
+./scripts/restore-pi-nostr-tmux.sh
 ```
 
 This script must be run inside tmux. It creates a tmux window for each active topic (sorted alphanumerically, starting at window 1). Window 0 is left alone. Each topic window is a 2×2 grid with all panes in the topic's `project-home` directory. The top-left pane runs `pi --continue`; the other three are plain shells. The script is idempotent: it only creates windows for topics that don't have one, and leaves existing windows and pre-existing tmux windows alone.
