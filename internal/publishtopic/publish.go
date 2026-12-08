@@ -78,6 +78,14 @@ func Run(ctx context.Context, home, topic, summary, picture string, updateProfil
 	if err := config.Accept(cfgPath, user.Hex()); err != nil {
 		return Result{}, err
 	}
+
+	// Write project-home with the current working directory.
+	// This is used by the tmux restore skill to know which directory to open.
+	cwd, err := os.Getwd()
+	if err == nil {
+		projectHomePath := filepath.Join(topicDir, "project-home")
+		os.WriteFile(projectHomePath, []byte(cwd+"\n"), 0o600)
+	}
 	if err := config.Accept(cfgPath, public.Hex()); err != nil {
 		return Result{}, err
 	}
