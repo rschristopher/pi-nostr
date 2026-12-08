@@ -31,8 +31,9 @@ type Result struct {
 // Run creates or reuses the topic key, publishes the contact, and sends the
 // summary the first time. The topic name is passed in. A non-empty picture is
 // an https:// URL stored in the topic's profile.json and shown as the kind 0
-// profile photo.
-func Run(ctx context.Context, home, topic, summary, picture string) (Result, error) {
+// profile photo. When updateProfileOnly is true, only the profile is published,
+// no summary or inbox list.
+func Run(ctx context.Context, home, topic, summary, picture string, updateProfileOnly bool) (Result, error) {
 	topic, err := cleanTopic(topic)
 	if err != nil {
 		return Result{}, err
@@ -112,6 +113,11 @@ func Run(ctx context.Context, home, topic, summary, picture string) (Result, err
 	if err := publishProfile(ctx, conn, signer, topic, overrides); err != nil {
 		return Result{}, err
 	}
+
+	if updateProfileOnly {
+		return Result{Topic: topic, Created: created, Sent: false}, nil
+	}
+
 	if err := publishInbox(ctx, conn, signer, file.PublicURL); err != nil {
 		return Result{}, err
 	}

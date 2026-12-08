@@ -16,6 +16,7 @@ func main() {
 	topic := flag.String("topic", "", "topic name")
 	summary := flag.String("summary", "", "summary sent the first time this topic is published")
 	picture := flag.String("picture", "", "https:// URL stored as the topic's profile photo")
+	updateProfileOnly := flag.Bool("update-profile-only", false, "publish only the profile, no summary or inbox list")
 	flag.Parse()
 	if *topic == "" {
 		fail(fmt.Errorf("pass --topic"))
@@ -24,7 +25,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	result, err := publishtopic.Run(context.Background(), home, *topic, *summary, *picture)
+	result, err := publishtopic.Run(context.Background(), home, *topic, *summary, *picture, *updateProfileOnly)
 	if err != nil {
 		fail(err)
 	}

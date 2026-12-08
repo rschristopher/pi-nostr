@@ -19,3 +19,14 @@ The topic is this session's Pi session name. Do not create a Nostr key yourself.
 5. Profile photo. Every topic gets the robot photo by default; `--picture` replaces it. If the user wants a different photo, ask which emoji and use its Unicode codepoint: `https://github.githubassets.com/images/icons/emoji/unicode/<codepoint>.png`. Verified codepoints ready to use: robot `1f916`, bird `1f426`, fox `1f98a`, owl `1f989`, octopus `1f419`, bee `1f41d`, cat `1f431`, T-rex `1f996`, dolphin `1f42c`, bat `1f987`, brain `1f9e0`, telescope `1f52d`, rocket `1f680`. Any other emoji works the same way; derive its codepoint from the emoji's Unicode name. Always verify first: `curl -sI <url>` must show 200 and an image content type; never publish an unverified URL. To change only the photo, run the binary with `--topic` and `--picture` and no summary. The binary stores the URL with the topic and republishes the profile; Damus shows it as the contact photo.
 
 6. Tell the user the topic name. Damus shows a conversation under that name. The first message is the summary. A later share of the same topic does not send another summary.
+
+## Archive a topic
+
+When the user says "archive this topic" or "archive the current topic", run:
+
+```
+./scripts/get-topic.sh
+./scripts/archive-topic.sh TOPIC
+```
+
+The script updates the profile to `[archived] TOPIC` with a file cabinet photo, removes the topic from the relay allowlist, and moves the topic directory to `archived/` with a timestamp. Damus will show the archived conversation with the file cabinet photo, but no new messages can be delivered to it.
