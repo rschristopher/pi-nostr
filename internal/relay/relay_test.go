@@ -57,14 +57,14 @@ func TestRelayStoresTheThreeKinds(t *testing.T) {
 		t.Fatal("a text note was stored")
 	}
 
-	result, err := publishtopic.Run(ctx, dir, "billing", "working on the invoice", "")
+	result, err := publishtopic.Run(ctx, dir, "billing", "working on the invoice", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !result.Created || !result.Sent {
 		t.Fatalf("result = %+v", result)
 	}
-	again, err := publishtopic.Run(ctx, dir, "billing", "a second summary", "")
+	again, err := publishtopic.Run(ctx, dir, "billing", "a second summary", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
