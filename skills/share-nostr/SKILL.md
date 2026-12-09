@@ -1,6 +1,6 @@
 ---
 name: share-nostr
-description: Share this Pi session with Damus through the private Nostr relay on this computer. Use when the user wants this session reachable from their phone.
+description: Share this Pi session with Damus through the private Nostr relay on this computer, create a topic for a project with no live session, archive a topic, or restore tmux windows for the active topics. Use when the user wants a session or project reachable from their phone.
 ---
 
 # Share this session
@@ -30,7 +30,13 @@ Then run:
 ./scripts/create-topic.sh NAME DIRECTORY "SUMMARY"
 ```
 
-The script publishes the topic (key, allowlist entry, profile, first DM), records the directory in `project-home`, and refreshes the tmux windows. The user gets a DM in Damus right away. The phone path goes live later, when they open pi in that directory with a session named NAME.
+The script publishes the topic (key, allowlist entry, profile, first DM), records the directory in `project-home`, and refreshes the tmux windows. Inside tmux it also opens the topic's window with pi named NAME, so the DM extension connects on its own.
+
+Do not report success until the result is verified. After the script exits:
+
+1. Wait a few seconds, then check the debug log for the connection: `grep "\[NAME\] connect" ~/.config/pi-nostr/debug.log` (use the real topic name). A `connect: session name is "NAME"` line means the extension attached.
+2. If there is no connect line, diagnose before telling the user anything: is the tmux window there (`tmux list-windows`), is pi running in its pane 0, is the session named (`tmux capture-pane` shows the name in the status bar)? Fix what is broken — for example send `/name NAME` to the pane — and check the log again.
+3. Only when the connect line appears, tell the user the thread is live: they should see the DM from NAME in Damus and can start working. If verification fails and you cannot fix it, say exactly what is missing; do not say "it worked" on the strength of the script's exit code alone.
 
 ## Archive a topic
 
@@ -51,4 +57,4 @@ When the user says "restore tmux windows" or "set up tmux for my topics", run:
 ./scripts/restore-pi-nostr-tmux.sh
 ```
 
-This script must be run inside tmux. It creates a tmux window for each active topic (sorted alphanumerically, starting at window 1). Window 0 is left alone. Each topic window is a 2×2 grid with all panes in the topic's `project-home` directory. The top-left pane runs `pi --continue`; the other three are plain shells. The script is idempotent: it only creates windows for topics that don't have one, and leaves existing windows and pre-existing tmux windows alone.
+This script must be run inside tmux. It creates a tmux window for each active topic (sorted alphanumerically, starting at window 1). Window 0 is left alone. Each topic window is a 2×2 grid with all panes in the topic's `project-home` directory. The top-left pane runs `pi --continue --name TOPIC`, so the DM extension connects as soon as the window opens; the other three are plain shells. The script is idempotent: it only creates windows for topics that don't have one, and leaves existing windows and pre-existing tmux windows alone.
