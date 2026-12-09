@@ -2,7 +2,8 @@
 # Restore tmux windows for all active Nostr topics.
 # Each topic directory under ~/.config/pi-nostr/topics/ becomes one window.
 # Window 0 is left alone. Topic windows start at window 1, sorted alphanumerically.
-# Each window is a 2x2 grid: top-left runs `pi --continue`, others are shells.
+# Each window is a 2x2 grid: top-left runs `pi --continue --name TOPIC`,
+# others are shells.
 # All panes are in the topic's project-home directory.
 set -eu
 
@@ -61,7 +62,7 @@ for topic in $topics; do
     
     if [ "$pane0_cmd" != "pi" ]; then
       # Pane 0 is not running pi. Start pi --continue in it.
-      tmux send-keys -t "$existing_window.0" "cd '$project_home' && pi --continue" C-m
+      tmux send-keys -t "$existing_window.0" "cd '$project_home' && pi --continue --name '$topic'" C-m
       updated=$((updated+1))
       echo "Updated window $existing_window ($topic): started pi --continue"
     else
@@ -79,8 +80,9 @@ for topic in $topics; do
     tmux select-pane -t "$new_window.2"
     tmux split-window -h -t "$new_window.2" -c "$project_home"
     
-    # Start pi --continue in pane 0 (top-left).
-    tmux send-keys -t "$new_window.0" "pi --continue" C-m
+    # Start pi in pane 0 (top-left), named after the topic so the DM
+    # extension connects as soon as the window opens.
+    tmux send-keys -t "$new_window.0" "pi --continue --name '$topic'" C-m
     created=$((created+1))
     echo "Created window $new_window ($topic)"
   fi
