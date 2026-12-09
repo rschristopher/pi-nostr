@@ -71,9 +71,7 @@ install: build test
 	}
 	# Skill: only SKILL.md, its scripts, and the built publisher binary.
 	cp skills/share-nostr/SKILL.md $(SKILL_DIR)/SKILL.md
-	cp skills/share-nostr/scripts/get-topic.sh $(SKILL_DIR)/scripts/get-topic.sh
-	cp skills/share-nostr/scripts/archive-topic.sh $(SKILL_DIR)/scripts/archive-topic.sh
-	cp skills/share-nostr/scripts/restore-pi-nostr-tmux.sh $(SKILL_DIR)/scripts/restore-pi-nostr-tmux.sh
+	cp skills/share-nostr/scripts/*.sh $(SKILL_DIR)/scripts/
 	cp bin/publish-nostr-topic $(SKILL_DIR)/bin/publish-nostr-topic
 	# Extensions. The DM extension needs its node_modules.
 	@[ -d extensions/nostr-dm-topic-sync/node_modules ] || \

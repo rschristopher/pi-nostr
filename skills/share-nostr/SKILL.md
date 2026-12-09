@@ -20,6 +20,18 @@ The topic is this session's Pi session name. Do not create a Nostr key yourself.
 
 6. Tell the user the topic name. Damus shows a conversation under that name. The first message is the summary. A later share of the same topic does not send another summary.
 
+## Create a topic for a project with no live session
+
+When the user wants a topic for a project directory that has no Pi session yet (for example a repo they plan to work on), confirm three things with them first: the exact directory (it must exist), the session name (typically the repo name), and a summary. If the directory is a repo, read its README.md and write the summary from it; otherwise ask the user for a generic one.
+
+Then run:
+
+```
+./scripts/create-topic.sh NAME DIRECTORY "SUMMARY"
+```
+
+The script publishes the topic (key, allowlist entry, profile, first DM), records the directory in `project-home`, and refreshes the tmux windows. The user gets a DM in Damus right away. The phone path goes live later, when they open pi in that directory with a session named NAME.
+
 ## Archive a topic
 
 When the user says "archive this topic" or "archive the current topic", run:
