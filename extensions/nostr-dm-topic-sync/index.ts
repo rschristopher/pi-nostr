@@ -268,6 +268,9 @@ interface Sync {
   queue: PendingMessage[];
   phoneRunActive: boolean;
   phoneRunTexts: string[];
+  // The errorMessage of a failed model call in this phone run, when the run
+  // ended without assistant text. Published to the phone as the reason.
+  phoneRunError: string | null;
 }
 
 let sync: Sync | null = null;
@@ -279,6 +282,7 @@ let sync: Sync | null = null;
 let pendingPhoneRun: {
   dir: string;
   phoneRunTexts: string[];
+  phoneRunError?: string;
   queue: PendingMessage[];
   settled: boolean;
 } | null = null;
@@ -315,6 +319,7 @@ async function connect(pi: ExtensionAPI): Promise<void> {
     pendingPhoneRun = {
       dir: prev.state.dir,
       phoneRunTexts: prev.phoneRunTexts,
+      phoneRunError: prev.phoneRunError ?? undefined,
       queue: prev.queue,
       settled: false,
     };
@@ -378,6 +383,7 @@ async function connect(pi: ExtensionAPI): Promise<void> {
     queue: [],
     phoneRunActive: false,
     phoneRunTexts: [],
+    phoneRunError: null,
   };
 
   // Restore a phone run that was in flight when the relay dropped.
@@ -389,7 +395,12 @@ async function connect(pi: ExtensionAPI): Promise<void> {
       // a silent outage never looks like a healthy conversation, then publish
       // the reply that was waiting. On failure, keep it for the next connect.
       const texts = carried.phoneRunTexts;
-      if (texts.length > 0) {
+      const body = texts.length > 0
+        ? texts.join("\n\n")
+        : carried.phoneRunError
+          ? `agent error: ${carried.phoneRunError}`
+          : "EOL";
+      if (texts.length > 0 || carried.phoneRunError) {
         void (async () => {
           try {
             await sendDirectMessage(
@@ -397,7 +408,7 @@ async function connect(pi: ExtensionAPI): Promise<void> {
               "Back online. This reply waited while the relay was down.",
               state,
             );
-            await sendDirectMessage(relay, texts.join("\n\n"), state);
+            await sendDirectMessage(relay, body, state);
             await setPhoto(relay, state, defaultPhoto(state)).catch((err) =>
               debug("connect: photo restore failed", String(err)),
             );
@@ -411,6 +422,7 @@ async function connect(pi: ExtensionAPI): Promise<void> {
     } else {
       sync.phoneRunActive = true;
       sync.phoneRunTexts = carried.phoneRunTexts;
+      sync.phoneRunError = carried.phoneRunError ?? null;
       sync.queue = carried.queue;
       debug("connect: restored the in-flight phone run");
     }
@@ -525,6 +537,23 @@ function drain(pi: ExtensionAPI): void {
   void pi.sendUserMessage(PREFIX + next.text);
 }
 
+// lastAssistantError returns the errorMessage of the last assistant message
+// that has one and no text content, or null. These are failed model calls:
+// the run ends with an empty assistant message explaining why.
+function lastAssistantError(messages: unknown[]): string | null {
+  let found: string | null = null;
+  for (const msg of messages) {
+    const m = msg as { role?: string; content?: unknown; errorMessage?: string };
+    if (m.role !== "assistant" || typeof m.errorMessage !== "string") continue;
+    const hasText =
+      (typeof m.content === "string" && m.content.trim() !== "") ||
+      (Array.isArray(m.content) &&
+        m.content.some((b) => (b as { type?: string }).type === "text"));
+    if (!hasText) found = m.errorMessage;
+  }
+  return found;
+}
+
 function assistantTexts(messages: unknown[]): string[] {
   const texts: string[] = [];
   for (const msg of messages) {
@@ -571,17 +600,25 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("agent_end", (event) => {
-    const texts = assistantTexts(event.messages as unknown[]);
+    const messages = event.messages as unknown[];
+    const texts = assistantTexts(messages);
+    // A failed model call ends the run with an assistant message that carries
+    // no content and an errorMessage, for example "Context size has been
+    // exceeded." Capture that so the phone is told why, instead of getting
+    // a bare EOL for a turn that never produced an answer.
+    const error = lastAssistantError(messages);
     const s = sync;
     if (s && s.phoneRunActive) {
-      debug("hook: agent_end collected", texts.length, "assistant text block(s)");
+      debug("hook: agent_end collected", texts.length, "assistant text block(s)", error ? `error ${JSON.stringify(error)}` : "");
       s.phoneRunTexts.push(...texts);
+      if (error) s.phoneRunError = error;
       return;
     }
     // The relay is down mid phone-run. Keep collecting so the reply is not
     // lost; the next connect publishes what was gathered.
     if (!s && pendingPhoneRun) {
       pendingPhoneRun.phoneRunTexts.push(...texts);
+      if (error) pendingPhoneRun.phoneRunError = error;
       debug("hook: agent_end collected while relay is down", texts.length, "assistant text block(s)");
     }
   });
@@ -598,14 +635,16 @@ export default function (pi: ExtensionAPI) {
       let replyPending = false;
       if (!event.aborted && texts.length === 0) {
         // A phone run that settled with no assistant text still owes the
-        // phone an answer. Send a short marker so an empty turn is never a
-        // silent one.
+        // phone an answer. A failed model call says why; anything else gets
+        // the EOL marker, so an empty turn is never a silent one.
+        const body = s.phoneRunError ? `agent error: ${s.phoneRunError}` : "EOL";
+        s.phoneRunError = null;
         try {
-          await sendDirectMessage(s.relay, "EOL", s.state);
-          debug("agent_settled: empty turn, sent EOL marker");
+          await sendDirectMessage(s.relay, body, s.state);
+          debug("agent_settled: empty turn, sent", JSON.stringify(body));
         } catch (err) {
-          debug("agent_settled: EOL marker failed", String(err));
-          pendingPhoneRun = { dir: s.state.dir, phoneRunTexts: ["EOL"], queue: [], settled: true };
+          debug("agent_settled: empty-turn reply failed", String(err));
+          pendingPhoneRun = { dir: s.state.dir, phoneRunTexts: [body], queue: [], settled: true };
           replyPending = true;
         }
       }
