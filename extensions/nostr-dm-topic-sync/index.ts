@@ -48,9 +48,24 @@ const LOG_ARCHIVE = "debug.log.tar.gz";
 // lines from the different sessions that share debug.log can be told apart.
 let logTopic: string | null = null;
 
+// currentTopic resolves the session's topic at log time, so no debug line is
+// ever untagged: the module-level logTopic first, then the live context's
+// session name. Only a process that never had a session at all logs [?].
+let currentCtx: { getSessionName(): string } | null = null;
+
+function currentTopic(): string {
+  if (logTopic) return logTopic;
+  try {
+    const name = currentCtx ? currentCtx.getSessionName() : "";
+    return name ? name : "?";
+  } catch {
+    return "?";
+  }
+}
+
 function debug(...parts: unknown[]): void {
   if (!DEBUG) return;
-  const line = `${new Date().toISOString()} [${logTopic ?? "?"}] ${parts
+  const line = `${new Date().toISOString()} [${currentTopic()}] ${parts
     .map((p) => (typeof p === "string" ? p : JSON.stringify(p)))
     .join(" ")}`;
   try {
@@ -532,6 +547,7 @@ function assistantTexts(messages: unknown[]): string[] {
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     latestCtx = ctx;
+    currentCtx = ctx;
     debug("hook: session_start");
     void connect(pi);
   });
@@ -539,6 +555,7 @@ export default function (pi: ExtensionAPI) {
   // The skill sets the session name mid-session, after session_start.
   pi.on("session_info_changed", (_event, ctx) => {
     latestCtx = ctx;
+    currentCtx = ctx;
     debug("hook: session_info_changed");
     void connect(pi);
   });
@@ -571,6 +588,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("agent_settled", async (event, ctx) => {
     latestCtx = ctx;
+    currentCtx = ctx;
     const s = sync;
     debug("agent_settled: phoneRunActive", s ? s.phoneRunActive : "no-sync", "aborted", event.aborted);
     if (s && s.phoneRunActive) {
@@ -578,7 +596,20 @@ export default function (pi: ExtensionAPI) {
       const texts = s.phoneRunTexts;
       s.phoneRunTexts = [];
       let replyPending = false;
-      if (!event.aborted && texts.length > 0) {
+      if (!event.aborted && texts.length === 0) {
+        // A phone run that settled with no assistant text still owes the
+        // phone an answer. Send a short marker so an empty turn is never a
+        // silent one.
+        try {
+          await sendDirectMessage(s.relay, "EOL", s.state);
+          debug("agent_settled: empty turn, sent EOL marker");
+        } catch (err) {
+          debug("agent_settled: EOL marker failed", String(err));
+          pendingPhoneRun = { dir: s.state.dir, phoneRunTexts: ["EOL"], queue: [], settled: true };
+          replyPending = true;
+        }
+      }
+      if (!replyPending && !event.aborted && texts.length > 0) {
         try {
           await sendDirectMessage(s.relay, texts.join("\n\n"), s.state);
           debug("agent_settled: reply published");

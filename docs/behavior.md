@@ -32,6 +32,8 @@ Only your key is accepted. The extension checks the NIP-17 seal signature and re
 
 On `agent_settled`, the extension posts the assistant's text for a run it started with `sendUserMessage`. An aborted run is not posted. `agent_end` is not the signal. Pi can still retry, compact, or continue after it.
 
+A phone run that settles with no assistant text still owes the phone an answer: the extension sends `EOL`, so a turn is never silent. The hourglass always ends when the run settles — with the reply, the `EOL` marker, or nothing to send at all.
+
 If the relay was down when the run settled, the reply is published on the next connect, preceded by one line announcing that the connection is back, so an outage never looks like a healthy conversation.
 
 Tool output stays in the pane. Lines you type at the keyboard, and Pi's replies to those lines, are not posted. The extension does not subscribe to `tool_call`. Pi runs tools on its own.
