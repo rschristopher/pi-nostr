@@ -7,6 +7,10 @@
 # make install  build, test, then install everything: the relay binary and a
 #               systemd user service that survives reboots, the share-nostr
 #               skill with its built publisher binary, and both extensions.
+#               The last step bumps ~/.config/pi-nostr/reload-all, which makes
+#               every running Pi session reload itself, so the installed
+#               extensions and skills go live fleet-wide with no per-window
+#               action. Always run make install after changing the hooks.
 
 GO := go
 PREFIX := $(HOME)/.local/bin
@@ -80,3 +84,9 @@ install: build test
 	cp extensions/reload-runtime.ts $(EXT_DIR)/reload-runtime.ts
 	rm -rf $(EXT_DIR)/nostr-dm-topic-sync
 	cp -R extensions/nostr-dm-topic-sync $(EXT_DIR)/
+	# Reload-all: bump the trigger file's mtime. Every running Pi session
+	# watches it (reload-runtime extension) and reloads itself, picking up the
+	# extensions and skills just installed. Sessions that are busy retry once
+	# their current run settles.
+	mkdir -p $(HOME)/.config/pi-nostr
+	touch $(HOME)/.config/pi-nostr/reload-all

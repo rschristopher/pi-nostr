@@ -16,7 +16,7 @@
 // the seen-id file. Per-topic state lives in ~/.config/pi-nostr/topics/<topic>/:
 // key (the topic bot secret) and seen-messages (the set of handled wrap ids).
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Relay } from "nostr-tools/relay";
 import { getPublicKey, finalizeEvent } from "nostr-tools";
 import type { Event } from "nostr-tools";
@@ -289,8 +289,75 @@ let pendingPhoneRun: {
 let watcher: fs.FSWatcher | null = null;
 let watchTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
-let latestCtx: { isIdle(): boolean; hasPendingMessages(): boolean } | null = null;
+let latestCtx: {
+  isIdle(): boolean;
+  hasPendingMessages(): boolean;
+  compact(options?: { customInstructions?: string }): void;
+  newSession(options?: {
+    withSession?: (replacement: ReplacementCtx) => Promise<void>;
+  }): Promise<{ cancelled: boolean }>;
+} | null = null;
 let generation = 0;
+
+// The context handed to newSession's withSession callback after the switch.
+// It is the new session's command context, so it can send the phone the
+// confirmation once the new session is live.
+type ReplacementCtx = {
+  setSessionName?(name: string): void;
+  sendUserMessage(
+    content: string,
+    options?: { deliverAs?: "steer" | "followUp" },
+  ): Promise<void>;
+};
+
+// runCommandForPhone runs a slash command on behalf of a phone message, then
+// delivers the phone's confirmation as a normal turn. The command itself must
+// be dispatched when the agent is idle, because compact() and newSession()
+// abort or replace the current run. The phone is told first, so the turn that
+// carries the command cannot lose the confirmation.
+function runCommandForPhone(
+  pi: ExtensionAPI,
+  s: Sync,
+  commandLine: string,
+  confirmation: string,
+): void {
+  // The command aborts or replaces the run, so end the phone-run state first:
+  // a settled event from the aborted run must not send EOL for a command the
+  // phone asked for.
+  s.phoneRunActive = false;
+  s.phoneRunTexts = [];
+  s.phoneRunError = null;
+  void (async () => {
+    try {
+      await sendDirectMessage(s.relay, confirmation, s.state);
+      debug("phone-command: confirmation sent", JSON.stringify(commandLine));
+    } catch (err) {
+      debug("phone-command: confirmation failed", String(err));
+    }
+    // Dispatch the command itself only when idle: compact() and newSession()
+    // abort or replace the current run, which must finish first.
+    const dispatch = () => {
+      void pi.sendUserMessage(commandLine, { expandPromptTemplates: true });
+    };
+    if (latestCtx && latestCtx.isIdle() && !latestCtx.hasPendingMessages()) {
+      dispatch();
+      return;
+    }
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (!latestCtx || (latestCtx.isIdle() && !latestCtx.hasPendingMessages())) {
+        clearInterval(timer);
+        dispatch();
+        return;
+      }
+      // Give up after 5 minutes so a stuck run does not swallow the command.
+      if (Date.now() - started > 300_000) {
+        clearInterval(timer);
+        debug("phone-command: run never settled; command dropped", commandLine);
+      }
+    }, 1000);
+  })();
+}
 
 function teardown(): void {
   generation++;
@@ -581,6 +648,90 @@ export default function (pi: ExtensionAPI) {
     void connect(pi);
   });
 
+  // Prose session controls from the phone. The input hook sees every message
+  // before it reaches the model; these two exact texts (with or without the
+  // [via mobile] prefix) become session actions instead. Compact works even
+  // mid-run: the command aborts the run and compacts, which is the recovery
+  // for a context that is too full to answer. Clear starts a brand-new
+  // session named after this topic, the same recovery as deleting the session
+  // file and starting over, reachable from the phone.
+  pi.on("input", async (event, ctx) => {
+    const text = event.text.trim();
+    const bare = text.startsWith(PREFIX) ? text.slice(PREFIX.length).trim() : text;
+    const s = sync;
+    if (!s) return { action: "continue" };
+    if (bare === "compact" || bare === "/compact") {
+      debug("input: phone compact requested");
+      runCommandForPhone(pi, s, "/compact", "Compacting context now.");
+      return { action: "handled" };
+    }
+    if (bare === "clear context" || bare === "/clear context") {
+      debug("input: phone clear-context requested");
+      // Compact first so the replacement session's first model call fits:
+      // a context that is too full to answer cannot even summarize. Only
+      // when the session is too small to compact, clear it straight away.
+      s.phoneRunActive = false;
+      s.phoneRunTexts = [];
+      s.phoneRunError = null;
+      void (async () => {
+        try {
+          await sendDirectMessage(s.relay, "Starting a fresh session now.", s.state);
+          debug("phone-command: clear confirmation sent");
+        } catch (err) {
+          debug("phone-command: clear confirmation failed", String(err));
+        }
+        const dispatch = () => {
+          void pi.sendUserMessage("/clear-context", { expandPromptTemplates: true });
+        };
+        // Compact before the new session so its first model call has room.
+        // If there is nothing to compact, the command errors and the fresh
+        // session still starts, which is the outcome the phone asked for.
+        try {
+          ctx.compact();
+        } catch {
+          // compaction could not start; clear anyway
+        }
+        const started = Date.now();
+        const timer = setInterval(() => {
+          if (!latestCtx || (latestCtx.isIdle() && !latestCtx.hasPendingMessages())) {
+            clearInterval(timer);
+            dispatch();
+            return;
+          }
+          if (Date.now() - started > 300_000) {
+            clearInterval(timer);
+            debug("phone-command: clear-context run never settled; dropped");
+          }
+        }, 1000);
+      })();
+      return { action: "handled" };
+    }
+    return { action: "continue" };
+  });
+
+  // The clear-context command. It can only run when the agent is idle,
+  // because it replaces the session, so runCommandForPhone dispatches it
+  // after the current run settles.
+  pi.registerCommand("clear-context", {
+    description: "Start a fresh session named after this topic (phone: clear context)",
+    handler: async (_args: string, cmdCtx: ExtensionCommandContext) => {
+      const s = sync;
+      const topic = s ? s.state.topic : undefined;
+      const result = await cmdCtx.newSession({
+        withSession: async (replacement: ReplacementCtx) => {
+          // The new session is live. Name it after the topic so the DM
+          // extension reconnects to the same conversation, and tell the
+          // phone the clear is done.
+          if (topic) replacement.setSessionName?.(topic);
+          await replacement.sendUserMessage(
+            "Context cleared. This is a fresh session. Reply to the phone with a short confirmation.",
+          );
+        },
+      });
+      debug("command: clear-context", result.cancelled ? "cancelled" : "done");
+    },
+  });
+
   // The skill sets the session name mid-session, after session_start.
   pi.on("session_info_changed", (_event, ctx) => {
     latestCtx = ctx;
@@ -635,9 +786,9 @@ export default function (pi: ExtensionAPI) {
       let replyPending = false;
       if (!event.aborted && texts.length === 0) {
         // A phone run that settled with no assistant text still owes the
-        // phone an answer. A failed model call says why; anything else gets
-        // the EOL marker, so an empty turn is never a silent one.
-        const body = s.phoneRunError ? `agent error: ${s.phoneRunError}` : "EOL";
+        // phone an answer. A failed model call says why, followed by EOL;
+        // anything else gets just EOL. An empty turn is never silent.
+        const body = s.phoneRunError ? `Error: ${s.phoneRunError}. EOL` : "EOL";
         s.phoneRunError = null;
         try {
           await sendDirectMessage(s.relay, body, s.state);

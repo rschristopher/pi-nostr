@@ -16,6 +16,8 @@ One computer runs Pi. One iPhone runs Damus. Both are on the same Tailscale netw
 2. Note its MagicDNS name. It looks like `<machine>.<tailnet>.ts.net`.
 3. Create `~/.config/pi-nostr/config.json` with the local relay URL, that `wss://` URL, your hex pubkey, and `acceptedPubkeys` set to that same pubkey. This directory is outside the repo. The fields are in [architecture.md](architecture.md).
 4. From the repository root, run `make install`. It builds and tests both programs, installs the relay binary to `~/.local/bin` and runs it as the systemd user service `agent-to-nostr-relay.service`, which survives reboots. The relay reads `config.json`, binds `127.0.0.1` on that port, and writes `~/.config/pi-nostr/relay.db`. The same target installs the `share-nostr` skill with its built `publish-nostr-topic` binary and both extensions. `make build`, `make test`, and `make clean` are available for development.
+
+   The last step of `make install` bumps `~/.config/pi-nostr/reload-all`. Every running Pi session watches that file (the `reload-runtime` extension) and reloads itself when it changes, so the installed extensions and skills go live across the whole fleet with no per-window action. A session that is busy retries once its run settles. Always run `make install` after changing the hooks; it is the deterministic way to make an installed change live.
 5. `make install` also installs both extensions into `~/.pi/agent/extensions/`. The DM extension keeps its `node_modules` directory. Pi loads both in every session.
 6. Put that port behind Tailscale so Damus has a real certificate:
 

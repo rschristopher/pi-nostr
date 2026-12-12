@@ -45,7 +45,8 @@ Pi session, on your computer
   +- set-session-name         Extension. One tool: sets the session name (the topic).
   |
   +- reload-runtime           Extension. Reloads Pi's runtime from the
-  |                           conversation, so updated code goes live without /reload.
+  |                           conversation, and watches a trigger file so
+  |                           make install reloads every session at once.
   |
   +- share-nostr              Skill. The opt in: names the topic, creates the
                               topic key, publishes the contact, sends the first DM.
@@ -57,7 +58,7 @@ Pi session, on your computer
 | `share-nostr` skill | The opt in. You say in the conversation that you want this session on your phone; the model loads the skill and follows it. `/skill:share-nostr` loads the same skill. | `skills/share-nostr/` |
 | `nostr-dm-topic-sync` extension | The phone path. Connects the session to the relay as its topic bot, delivers inbound DMs, publishes outbound replies. | `extensions/nostr-dm-topic-sync/` |
 | `set-session-name` extension | One tool the skill calls to set the session name from prose. Nothing else. | `extensions/set-session-name.ts` |
-| `reload-runtime` extension | The self-reload: a tool and command that reload extensions, skills, prompts, themes, and context files from the conversation, so updated code goes live without a manual `/reload`. | `extensions/reload-runtime.ts` |
+| `reload-runtime` extension | The self-reload: a tool and command that reload extensions, skills, prompts, themes, and context files from the conversation, so updated code goes live without a manual `/reload`. It also watches `~/.config/pi-nostr/reload-all`; when `make install` bumps that file, every running session reloads itself. | `extensions/reload-runtime.ts` |
 | Tailscale | The tunnel from the phone to the relay. `tailscale serve` gives Damus a real `wss://` certificate. | your machines; documented in [docs/setup.md](docs/setup.md) |
 
 Machine state lives outside the repo, in `~/.config/pi-nostr/`: `config.json` (relay URL, public URL, your pubkey, the allowlist), `topics/<topic>/` (each topic's bot secret and `seen-messages` delivery record, mode 600), `relay.db`. Your nsec never goes near this computer; it stays in Damus.
@@ -116,7 +117,7 @@ Use the Makefile from the repository root. Never run the programs with `go run`;
 - `make test`: run the Go tests.
 - `make doctor`: check the whole phone-to-Pi path — relay up and listening, config and installed files present, topic keys, undelivered DMs, extension activity — and print one PASS, WARN, or FAIL line per check. Diagnostic only.
 - `make clean`: remove build output.
-- `make install`: build, test, then install everything. It stops the relay service first (a running binary cannot be overwritten), installs the relay binary to `~/.local/bin` and the `agent-to-nostr-relay.service` systemd user unit, enables it at boot with linger so it survives reboots, restarts it, installs the `share-nostr` skill (SKILL.md, scripts, and the built publisher binary only) into `~/.pi/agent/skills/share-nostr/`, and installs both extensions into `~/.pi/agent/extensions/`. It is safe to re-run: every re-run rebuilds, replaces all files, and restarts the relay on the new binary.
+- `make install`: build, test, then install everything. It stops the relay service first (a running binary cannot be overwritten), installs the relay binary to `~/.local/bin` and the `agent-to-nostr-relay.service` systemd user unit, enables it at boot with linger so it survives reboots, restarts it, installs the `share-nostr` skill (SKILL.md, scripts, and the built publisher binary only) into `~/.pi/agent/skills/share-nostr/`, and installs both extensions into `~/.pi/agent/extensions/`. Its last step bumps `~/.config/pi-nostr/reload-all`, which makes every running Pi session reload itself, so the new extensions and skills go live fleet-wide. It is safe to re-run: every re-run rebuilds, replaces all files, restarts the relay, and reloads the sessions. After changing the hooks, always run `make install`; it is what makes the change live.
 
 ## What to build
 

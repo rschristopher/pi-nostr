@@ -32,7 +32,14 @@ Only your key is accepted. The extension checks the NIP-17 seal signature and re
 
 On `agent_settled`, the extension posts the assistant's text for a run it started with `sendUserMessage`. An aborted run is not posted. `agent_end` is not the signal. Pi can still retry, compact, or continue after it.
 
-A phone run that settles with no assistant text still owes the phone an answer. When the run failed with a model error — an empty assistant message carrying an `errorMessage`, for example a context-size overflow — the extension sends `agent error: <message>`, so the phone is told why. Any other empty turn gets `EOL`. A turn is never silent. The hourglass always ends when the run settles — with the reply, the error or `EOL` marker, or nothing to send at all.
+A phone run that settles with no assistant text still owes the phone an answer. When the run failed with a model error — an empty assistant message carrying an `errorMessage`, for example a context-size overflow — the extension sends `Error: <message>. EOL`, so the phone is told why and that the turn ended. Any other empty turn gets `EOL`. A turn is never silent. The hourglass always ends when the run settles — with the reply, the error or `EOL` marker, or nothing to send at all.
+
+## Session controls from the phone
+
+Two exact texts are session controls instead of model input, with or without the `[via mobile] ` prefix:
+
+- `compact` dispatches `/compact`. It works even mid-run: the command aborts the running turn and compacts, which is the recovery for a context too full to answer. The phone gets `Compacting context now.` first.
+- `clear context` dispatches the extension's `/clear-context` command: compact first, so the replacement session's first model call fits, then start a brand-new session, name it after the topic so the DM extension reconnects to the same conversation, and tell the phone. The phone gets `Starting a fresh session now.` first. This is the recovery you would otherwise do by deleting the session file and starting over, reachable from Damus.
 
 If the relay was down when the run settled, the reply is published on the next connect, preceded by one line announcing that the connection is back, so an outage never looks like a healthy conversation.
 
