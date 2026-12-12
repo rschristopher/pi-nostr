@@ -39,7 +39,7 @@ A phone run that settles with no assistant text still owes the phone an answer. 
 Two exact texts are session controls instead of model input, with or without the `[via mobile] ` prefix:
 
 - `compact` dispatches `/compact`. It works even mid-run: the command aborts the running turn and compacts, which is the recovery for a context too full to answer. The phone gets `Compacting context now.` first.
-- `clear context` dispatches the extension's `/clear-context` command: compact first, so the replacement session's first model call fits, then start a brand-new session, name it after the topic so the DM extension reconnects to the same conversation, and tell the phone. The phone gets `Starting a fresh session now.` first. This is the recovery you would otherwise do by deleting the session file and starting over, reachable from Damus.
+- `clear context` dispatches the extension's `/clear-context` command, which does what you would do by hand: delete the current session file, start a fresh session in the same directory, and name it after the topic so the DM extension reconnects to the same conversation. When it is done, the phone gets `Context cleared. Fresh session started.` This is the purge recovery, reachable from Damus.
 
 If the relay was down when the run settled, the reply is published on the next connect, preceded by one line announcing that the connection is back, so an outage never looks like a healthy conversation.
 

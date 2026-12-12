@@ -667,30 +667,14 @@ export default function (pi: ExtensionAPI) {
     }
     if (bare === "clear context" || bare === "/clear context") {
       debug("input: phone clear-context requested");
-      // Compact first so the replacement session's first model call fits:
-      // a context that is too full to answer cannot even summarize. Only
-      // when the session is too small to compact, clear it straight away.
+      // A clear is a clear: start a fresh session, nothing else. No compact.
       s.phoneRunActive = false;
       s.phoneRunTexts = [];
       s.phoneRunError = null;
       void (async () => {
-        try {
-          await sendDirectMessage(s.relay, "Starting a fresh session now.", s.state);
-          debug("phone-command: clear confirmation sent");
-        } catch (err) {
-          debug("phone-command: clear confirmation failed", String(err));
-        }
         const dispatch = () => {
           void pi.sendUserMessage("/clear-context", { expandPromptTemplates: true });
         };
-        // Compact before the new session so its first model call has room.
-        // If there is nothing to compact, the command errors and the fresh
-        // session still starts, which is the outcome the phone asked for.
-        try {
-          ctx.compact();
-        } catch {
-          // compaction could not start; clear anyway
-        }
         const started = Date.now();
         const timer = setInterval(() => {
           if (!latestCtx || (latestCtx.isIdle() && !latestCtx.hasPendingMessages())) {
@@ -709,23 +693,40 @@ export default function (pi: ExtensionAPI) {
     return { action: "continue" };
   });
 
-  // The clear-context command. It can only run when the agent is idle,
-  // because it replaces the session, so runCommandForPhone dispatches it
-  // after the current run settles.
+  // The clear-context command: the manual recovery, done from prose. It
+  // deletes the current session file, starts a fresh session in the same
+  // directory, names it after the topic, and tells the phone it is done.
+  // It can only run when the agent is idle, because it replaces the session,
+  // so the input handler dispatches it after the current run settles.
   pi.registerCommand("clear-context", {
-    description: "Start a fresh session named after this topic (phone: clear context)",
+    description: "Delete this session, start a fresh one named after the topic (phone: clear context)",
     handler: async (_args: string, cmdCtx: ExtensionCommandContext) => {
       const s = sync;
       const topic = s ? s.state.topic : undefined;
+      const oldSessionFile = cmdCtx.sessionManager.getSessionFile();
+      // Delete the old session file first: a clear is a purge, not an abandon.
+      if (oldSessionFile) {
+        try {
+          fs.unlinkSync(oldSessionFile);
+          debug("command: clear-context deleted", oldSessionFile);
+        } catch (err) {
+          debug("command: clear-context delete failed", String(err));
+        }
+      }
       const result = await cmdCtx.newSession({
         withSession: async (replacement: ReplacementCtx) => {
-          // The new session is live. Name it after the topic so the DM
-          // extension reconnects to the same conversation, and tell the
-          // phone the clear is done.
+          // The fresh session is live in the same directory. Name it after the
+          // topic so the DM extension reconnects to the same conversation.
           if (topic) replacement.setSessionName?.(topic);
-          await replacement.sendUserMessage(
-            "Context cleared. This is a fresh session. Reply to the phone with a short confirmation.",
-          );
+          // The one addition: tell the phone the clear succeeded.
+          if (s) {
+            try {
+              await sendDirectMessage(s.relay, "Context cleared. Fresh session started.", s.state);
+              debug("command: clear-context confirmation sent");
+            } catch (err) {
+              debug("command: clear-context confirmation failed", String(err));
+            }
+          }
         },
       });
       debug("command: clear-context", result.cancelled ? "cancelled" : "done");
