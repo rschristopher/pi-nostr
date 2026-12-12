@@ -665,6 +665,32 @@ export default function (pi: ExtensionAPI) {
       runCommandForPhone(pi, s, "/compact", "Compacting context now.");
       return { action: "handled" };
     }
+    if (bare === "restart all" || bare === "/restart all") {
+      debug("input: phone restart-all requested");
+      // The big hammer, run detached: this command kills every Pi session,
+      // including this one, so the kill-and-restore must run outside any Pi
+      // process. Hand it to a detached shell; this session dies and the
+      // script brings it back like all the others.
+      s.phoneRunActive = false;
+      s.phoneRunTexts = [];
+      s.phoneRunError = null;
+      void (async () => {
+        try {
+          await sendDirectMessage(s.relay, "Restarting all Pi sessions now.", s.state);
+          debug("phone-command: restart-all confirmation sent");
+        } catch (err) {
+          debug("phone-command: restart-all confirmation failed", String(err));
+        }
+        const script = path.join(os.homedir(), ".pi", "agent", "skills", "share-nostr", "scripts", "restart-all-pi-sessions.sh");
+        try {
+          spawnSync("setsid", ["nohup", "sh", script], { detached: true, stdio: "ignore" });
+          debug("phone-command: restart-all script launched detached");
+        } catch (err) {
+          debug("phone-command: restart-all launch failed", String(err));
+        }
+      })();
+      return { action: "handled" };
+    }
     if (bare === "clear context" || bare === "/clear context") {
       debug("input: phone clear-context requested");
       // A clear is a clear: start a fresh session, nothing else. No compact.

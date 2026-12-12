@@ -58,3 +58,15 @@ When the user says "restore tmux windows" or "set up tmux for my topics", run:
 ```
 
 This script must be run inside tmux. It creates a tmux window for each active topic (sorted alphanumerically, starting at window 1). Window 0 is left alone. Each topic window is a 2×2 grid with all panes in the topic's `project-home` directory. The top-left pane runs `pi --continue --name TOPIC`, so the DM extension connects as soon as the window opens; the other three are plain shells. The script is idempotent: it only creates windows for topics that don't have one, and leaves existing windows and pre-existing tmux windows alone.
+
+## Restart all Pi sessions (nuclear option)
+
+When the user says "restart all" or "restart all Pi sessions", run:
+
+```
+setsid nohup ./scripts/restart-all-pi-sessions.sh >/tmp/restart-all.log 2>&1 &
+```
+
+This is the nuclear option, for when things are broken or to force every session onto the latest code. The script kills every `pi` process on the machine (SIGTERM, then SIGKILL for anything still alive) and waits until the count of pi processes is zero before it runs the tmux restore, so every topic comes back with `pi --continue --name TOPIC`. Window 0 is untouched.
+
+It must be run detached, as above: this command kills the session it is running in, so the kill-and-restore cannot live inside a Pi process. Do not wait for it to finish — it outlives this session. Tell the user every session is restarting and will be back with `pi --continue` under its topic name.
