@@ -60,13 +60,18 @@ for topic in $topics; do
     # Window exists. Make sure pane 0 is running pi --continue.
     pane0_cmd=$(tmux list-panes -t "$existing_window" -F '#{pane_index}:#{pane_current_command}' | grep '^0:' | cut -d: -f2 || true)
     
-    if [ "$pane0_cmd" != "pi" ]; then
-      # Pane 0 is not running pi. Start pi --continue in it.
+    if [ "$pane0_cmd" = "pi" ]; then
+      echo "Window $existing_window ($topic) already up to date"
+    elif [ "$pane0_cmd" = "bash" ] || [ -z "$pane0_cmd" ]; then
+      # Pane 0 is a plain shell (or empty). Start pi --continue in it. Any
+      # other program - grok, make, ssh, an editor - is left alone: this
+      # script only ever puts pi into a shell, never over a running program.
       tmux send-keys -t "$existing_window.0" "cd '$project_home' && pi --continue --name '$topic'" C-m
       updated=$((updated+1))
       echo "Updated window $existing_window ($topic): started pi --continue"
     else
-      echo "Window $existing_window ($topic) already up to date"
+      echo "Skipped window $existing_window ($topic): pane 0 is running '$pane0_cmd', not a shell"
+      skipped=$((skipped+1))
     fi
   else
     # Create a new window.
