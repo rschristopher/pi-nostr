@@ -397,7 +397,29 @@ async function connect(pi: ExtensionAPI): Promise<void> {
   const topic = pi.getSessionName();
   logTopic = topic;
   debug("connect: session name is", topic === null ? "(none)" : JSON.stringify(topic));
-  if (!topic) return;
+  if (!topic) {
+    // No session name yet. This happens right after a clear context: the new
+    // session's session_start fires before its name is written. Re-check a few
+    // times so the connection lands as soon as the name appears, instead of
+    // sitting disconnected. Each check is idempotent and stops once a name is
+    // found or the generation changes (a newer connect superseded this one).
+    const nameRetry = (attempt: number): void => {
+      if (gen !== generation) return;
+      const now = pi.getSessionName();
+      if (now) {
+        debug("connect: name appeared on retry", JSON.stringify(now));
+        void connect(pi);
+        return;
+      }
+      if (attempt < 6) {
+        setTimeout(() => nameRetry(attempt + 1), 500);
+      } else {
+        debug("connect: giving up waiting for a session name");
+      }
+    };
+    setTimeout(() => nameRetry(1), 500);
+    return;
+  }
   const config = readConfig();
   if (!config) {
     debug("connect: no usable config");
@@ -744,10 +766,17 @@ export default function (pi: ExtensionAPI) {
         }
       }
       const result = await cmdCtx.newSession({
-        withSession: async (replacement: ReplacementCtx) => {
-          // The fresh session is live in the same directory. Name it after the
-          // topic so the DM extension reconnects to the same conversation.
-          if (topic) replacement.setSessionName?.(topic);
+        // Name the new session in setup, which runs against the new session's
+        // real SessionManager. The replacement context passed to withSession
+        // has no setSessionName, so naming there silently does nothing; setup
+        // is the reliable place. The DM extension re-checks for a name right
+        // after the new session starts, so it connects once this lands.
+        setup: topic
+          ? (sm) => {
+              sm.appendSessionInfo(topic);
+            }
+          : undefined,
+        withSession: async (_replacement: ReplacementCtx) => {
           // The one addition: tell the phone the clear succeeded.
           if (s) {
             try {
