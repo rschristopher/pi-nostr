@@ -658,14 +658,18 @@ export default function (pi: ExtensionAPI) {
   pi.on("input", async (event, ctx) => {
     const text = event.text.trim();
     const bare = text.startsWith(PREFIX) ? text.slice(PREFIX.length).trim() : text;
+    // The session controls are matched case-insensitively, so "Restart All"
+    // and "restart all" both work. The match is still exact: the whole
+    // message must be the command, not a sentence containing it.
+    const bareLower = bare.toLowerCase();
     const s = sync;
     if (!s) return { action: "continue" };
-    if (bare === "compact" || bare === "/compact") {
+    if (bareLower === "compact" || bareLower === "/compact") {
       debug("input: phone compact requested");
       runCommandForPhone(pi, s, "/compact", "Compacting context now.");
       return { action: "handled" };
     }
-    if (bare === "restart all" || bare === "/restart all") {
+    if (bareLower === "restart all" || bareLower === "/restart all") {
       debug("input: phone restart-all requested");
       // The big hammer, run detached: this command kills every Pi session,
       // including this one, so the kill-and-restore must run outside any Pi
@@ -691,7 +695,7 @@ export default function (pi: ExtensionAPI) {
       })();
       return { action: "handled" };
     }
-    if (bare === "clear context" || bare === "/clear context") {
+    if (bareLower === "clear context" || bareLower === "/clear context") {
       debug("input: phone clear-context requested");
       // A clear is a clear: start a fresh session, nothing else. No compact.
       s.phoneRunActive = false;
