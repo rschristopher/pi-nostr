@@ -293,7 +293,11 @@ let latestCtx: {
   isIdle(): boolean;
   hasPendingMessages(): boolean;
   isStreaming: boolean;
-  compact(options?: { customInstructions?: string }): void;
+  compact(options?: {
+    customInstructions?: string;
+    onComplete?: (result: unknown) => void;
+    onError?: (error: Error) => void;
+  }): void;
   newSession(options?: {
     withSession?: (replacement: ReplacementCtx) => Promise<void>;
   }): Promise<{ cancelled: boolean }>;
@@ -640,16 +644,22 @@ export default function (pi: ExtensionAPI) {
     "clear / reset - delete this session, start a fresh one (/clear)\n" +
     "compact - compact the context (/compact)\n" +
     "help - list these commands (/help)\n" +
-    "reload - reload extensions and skills (/reload)\n" +
+    "reload - reload extensions and skills (/reload-runtime)\n" +
     "restart - restart all Pi sessions (/restart)\n" +
     "restore - restore tmux windows for the active topics (/restore)";
 
-  // Every phone command has exactly one implementation: a slash command
-  // handler. The bare-word input hook below only translates the word into
-  // the slash command and dispatches it; nothing else performs an action.
-  // Dispatch goes through pi.sendUserMessage("/<name>"), which Pi runs as an
-  // extension command even mid-run. Slash-command text is never a control
-  // word, so the hook cannot re-fire on a dispatched command.
+  // Every phone command has exactly one implementation. Most are slash
+  // command handlers: the bare-word input hook translates the word into the
+  // slash command and dispatches it through pi.sendUserMessage("/<name>"),
+  // which Pi runs as an extension command even mid-run. Slash-command text
+  // is never a control word, so the hook cannot re-fire on a dispatch.
+  //
+  // One exception: sendUserMessage dispatches EXTENSION-registered commands
+  // only. A built-in like /compact exists only at the TUI layer, so its text
+  // would fall through to the model as literal input. The compact word
+  // therefore calls ctx.compact() directly - the same API the built-in runs -
+  // and reports the outcome to the phone. Every control word answers the
+  // phone, so a bare word is never silent.
   const scriptsDir = path.join(os.homedir(), ".pi", "agent", "skills", "share-nostr", "scripts");
 
   // launchScript hands a script to a detached shell and returns whether it
@@ -706,19 +716,23 @@ export default function (pi: ExtensionAPI) {
     const s = sync;
     if (!s) return { action: "continue" };
 
-    // Each control word is a one-line translation into its slash command,
-    // dispatched when the agent settles. The slash text is never a control
-    // word, so the hook cannot re-fire on a dispatch. The command handlers
-    // registered below do all of the actual work.
+    // Each control word below is a one-line translation into its slash
+    // command, dispatched when the agent settles. The slash text is never a
+    // control word, so the hook cannot re-fire on a dispatch. The command
+    // handlers registered below do all of the actual work.
     //
-    // help is the one exception: its reply goes to the phone and never back
-    // into the agent, and Pi has no built-in /help, so there is nothing for
-    // a slash command to do. The handler below only answers the phone.
+    // help is the exception with no slash twin: its reply goes to the phone
+    // and never back into the agent, and Pi has no built-in /help.
+    //
+    // compact and reload are the exceptions with no dispatchable slash twin:
+    // sendUserMessage runs extension-registered commands only. /compact is a
+    // TUI built-in and there is no built-in /reload at all (the installed
+    // extension registers /reload-runtime), so dispatching that text would
+    // reach the model as literal input. Both words are handled directly
+    // below, and both answer the phone.
     const SLASH_COMMANDS: Record<string, string> = {
       clear: "/clear",
       reset: "/clear",
-      compact: "/compact",
-      reload: "/reload",
       restart: "/restart",
       archive: "/archive",
       restore: "/restore",
@@ -733,12 +747,68 @@ export default function (pi: ExtensionAPI) {
       return { action: "handled" };
     }
 
+    if (cmd === "compact") {
+      // Compact through the session API, the same call the TUI's /compact
+      // runs. The phone gets a receipt, then the outcome, so a compact is
+      // never silent - and a context too full to answer gets told.
+      debug("input: phone compact -> ctx.compact()");
+      s.phoneRunActive = false;
+      s.phoneRunTexts = [];
+      s.phoneRunError = null;
+      runWhenIdle(() => {
+        const ctx = latestCtx;
+        if (!ctx) {
+          debug("command: compact has no session context");
+          void notifyPhone("Error: no session context to compact. EOL");
+          return;
+        }
+        void (async () => {
+          await notifyPhone("Compacting context now.");
+          ctx.compact({
+            onComplete: () => {
+              debug("command: compact completed");
+              void notifyPhone("Context compacted.");
+            },
+            onError: (err) => {
+              debug("command: compact failed", String(err));
+              void notifyPhone(`Compact failed: ${err.message}. EOL`);
+            },
+          });
+        })();
+      });
+      return { action: "handled" };
+    }
+
+    if (cmd === "reload") {
+      // Dispatch the command that actually exists: /reload-runtime, the
+      // extension command installed for this. The receipt goes out before
+      // the dispatch, because the reload replaces this session and would
+      // drop an in-flight publish.
+      debug("input: phone reload -> /reload-runtime");
+      s.phoneRunActive = false;
+      s.phoneRunTexts = [];
+      s.phoneRunError = null;
+      runWhenIdle(() => {
+        void (async () => {
+          await notifyPhone("Reloading extensions and skills now.");
+          void pi.sendUserMessage("/reload-runtime", { expandPromptTemplates: true });
+        })();
+      });
+      return { action: "handled" };
+    }
+
     const slash = SLASH_COMMANDS[cmd];
     if (slash) {
       debug("input: phone", cmd, "->", slash);
       s.phoneRunActive = false;
       s.phoneRunTexts = [];
       s.phoneRunError = null;
+      // The generic receipt goes out before the dispatch, not from the
+      // command handler: the phone learns the word was accepted even when
+      // the run never settles or the command's own script later fails. The
+      // commands keep their own outcome messages; this is the "I heard you"
+      // half, so a bare word is never silent.
+      void notifyPhone(`${cmd}: acknowledged.`);
       runWhenIdle(() => {
         void pi.sendUserMessage(slash, { expandPromptTemplates: true });
       });
@@ -812,7 +882,9 @@ export default function (pi: ExtensionAPI) {
     description: "Restart every Pi session on this machine (phone: restart)",
     handler: async () => {
       debug("command: restart requested");
-      await notifyPhone("Restarting all Pi sessions now.");
+      // No phone pre-notification: the input hook's generic receipt already
+      // told the phone the word was accepted, and this session dies with the
+      // restart, so anything sent from here races the kill.
       const launched = launchScript(path.join(scriptsDir, "restart-all-pi-sessions.sh"));
       debug("command: restart script launched detached", String(launched));
     },
@@ -832,7 +904,8 @@ export default function (pi: ExtensionAPI) {
         await notifyPhone("Error: no topic to archive. EOL");
         return;
       }
-      await notifyPhone(`Archiving ${topic} now.`);
+      // The input hook's generic receipt is the "archiving now" half; the
+      // script runs detached because this connection ends with the archive.
       const launched = launchScript(path.join(scriptsDir, "archive-topic.sh"), topic);
       debug("command: archive script launched detached", String(launched));
     },
@@ -845,7 +918,7 @@ export default function (pi: ExtensionAPI) {
     description: "Restore tmux windows for the active topics (phone: restore)",
     handler: async () => {
       debug("command: restore requested");
-      await notifyPhone("Restoring tmux windows now.");
+      // The input hook's generic receipt is the "restoring now" half.
       const launched = launchScript(path.join(scriptsDir, "restore-pi-nostr-tmux.sh"));
       debug("command: restore script launched detached", String(launched));
     },
