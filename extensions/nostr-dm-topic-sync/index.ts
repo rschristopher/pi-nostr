@@ -622,28 +622,53 @@ export default function (pi: ExtensionAPI) {
     void connect(pi);
   });
 
-  // Prose session controls from the phone. The input hook sees every message
-  // before it reaches the model; these two exact texts (with or without the
-  // [via mobile] prefix) become session actions instead. Compact works even
-  // mid-run: the command aborts the run and compacts, which is the recovery
-  // for a context that is too full to answer. Clear starts a brand-new
-  // session named after this topic, the same recovery as deleting the session
-  // file and starting over, reachable from the phone.
+  // One-word session controls from the phone. The input hook sees every
+  // message before it reaches the model; a message that is EXACTLY one of
+  // these words (case-insensitive, with or without the [via mobile] prefix)
+  // becomes a session action instead of model input. Any other text - even a
+  // sentence containing the word - is left alone, so a normal message can
+  // never trigger a command.
+  //
+  // Loop safety: no control ever sends a message whose text is one of these
+  // words. Confirmations go out as sendDirectMessage to the phone relay
+  // (outbound, never re-enters the agent), and the only commands dispatched
+  // via sendUserMessage are slash commands (/clear-context, /reload-runtime)
+  // whose text is not a control word, so the hook cannot re-fire on them.
+  const HELP_TEXT =
+    "Commands (one word, case-insensitive):\n" +
+    "help - list these commands\n" +
+    "compact - compact the context\n" +
+    "clear - delete this session, start a fresh one\n" +
+    "reset - delete this session, start a fresh one\n" +
+    "reload - reload extensions and skills\n" +
+    "restart - restart all Pi sessions";
+
   pi.on("input", async (event, ctx) => {
     const text = event.text.trim();
     const bare = text.startsWith(PREFIX) ? text.slice(PREFIX.length).trim() : text;
-    // The session controls are matched case-insensitively, so "Restart All"
-    // and "restart all" both work. The match is still exact: the whole
-    // message must be the command, not a sentence containing it.
-    const bareLower = bare.toLowerCase();
+    // Exact, single-word, case-insensitive match. The whole message must be
+    // the command word; nothing more.
+    const cmd = bare.toLowerCase();
     const s = sync;
     if (!s) return { action: "continue" };
-    if (bareLower === "compact" || bareLower === "/compact") {
-      // Compact directly via ctx.compact(). Do NOT send "/compact" as a
-      // message: /compact is a built-in command, not an extension command,
-      // so sendUserMessage delivers it as plain text. That text re-enters
-      // this input hook, matches "compact" again, and loops. Calling the
-      // API directly compounds nothing.
+
+    // help: list the commands. The reply is sent to the phone, never back
+    // into the agent, so it cannot loop.
+    if (cmd === "help") {
+      debug("input: phone help requested");
+      s.phoneRunActive = false;
+      s.phoneRunTexts = [];
+      s.phoneRunError = null;
+      void sendDirectMessage(s.relay, HELP_TEXT, s.state).catch((err) =>
+        debug("phone-command: help failed", String(err)),
+      );
+      return { action: "handled" };
+    }
+
+    // compact: compact directly via ctx.compact(). Do NOT send "/compact" as
+    // a message: that text would re-enter this hook and match again, looping.
+    // The API call compounds nothing. The confirmation goes to the phone only.
+    if (cmd === "compact") {
       debug("input: phone compact requested");
       s.phoneRunActive = false;
       s.phoneRunTexts = [];
@@ -655,8 +680,7 @@ export default function (pi: ExtensionAPI) {
         } catch (err) {
           debug("phone-command: compact confirmation failed", String(err));
         }
-        // Wait for the agent to be idle, then compact. compact() aborts the
-        // current run, so it must not run mid-stream.
+        // compact() aborts the current run, so wait for idle first.
         const started = Date.now();
         const timer = setInterval(() => {
           if (!latestCtx || (latestCtx.isIdle() && !latestCtx.isStreaming && !latestCtx.hasPendingMessages())) {
@@ -677,35 +701,12 @@ export default function (pi: ExtensionAPI) {
       })();
       return { action: "handled" };
     }
-    if (bareLower === "restart all" || bareLower === "/restart all") {
-      debug("input: phone restart-all requested");
-      // The big hammer, run detached: this command kills every Pi session,
-      // including this one, so the kill-and-restore must run outside any Pi
-      // process. Hand it to a detached shell; this session dies and the
-      // script brings it back like all the others.
-      s.phoneRunActive = false;
-      s.phoneRunTexts = [];
-      s.phoneRunError = null;
-      void (async () => {
-        try {
-          await sendDirectMessage(s.relay, "Restarting all Pi sessions now.", s.state);
-          debug("phone-command: restart-all confirmation sent");
-        } catch (err) {
-          debug("phone-command: restart-all confirmation failed", String(err));
-        }
-        const script = path.join(os.homedir(), ".pi", "agent", "skills", "share-nostr", "scripts", "restart-all-pi-sessions.sh");
-        try {
-          spawnSync("setsid", ["nohup", "sh", script], { detached: true, stdio: "ignore" });
-          debug("phone-command: restart-all script launched detached");
-        } catch (err) {
-          debug("phone-command: restart-all launch failed", String(err));
-        }
-      })();
-      return { action: "handled" };
-    }
-    if (bareLower === "clear context" || bareLower === "/clear context") {
-      debug("input: phone clear-context requested");
-      // A clear is a clear: start a fresh session, nothing else. No compact.
+
+    // clear / reset: delete this session, start a fresh one named after the
+    // topic. Dispatched as the /clear-context slash command, whose text is
+    // not a control word, so the hook cannot re-fire on it.
+    if (cmd === "clear" || cmd === "reset") {
+      debug("input: phone clear-context requested (", cmd, ")");
       s.phoneRunActive = false;
       s.phoneRunTexts = [];
       s.phoneRunError = null;
@@ -728,6 +729,60 @@ export default function (pi: ExtensionAPI) {
       })();
       return { action: "handled" };
     }
+
+    // reload: dispatch the /reload-runtime slash command. Its text is not a
+    // control word, so the hook cannot re-fire on it. The confirmation is the
+    // reload itself; no message is needed.
+    if (cmd === "reload") {
+      debug("input: phone reload requested");
+      s.phoneRunActive = false;
+      s.phoneRunTexts = [];
+      s.phoneRunError = null;
+      void (async () => {
+        const dispatch = () => {
+          void pi.sendUserMessage("/reload-runtime", { expandPromptTemplates: true });
+        };
+        const started = Date.now();
+        const timer = setInterval(() => {
+          if (!latestCtx || (latestCtx.isIdle() && !latestCtx.hasPendingMessages())) {
+            clearInterval(timer);
+            dispatch();
+            return;
+          }
+          if (Date.now() - started > 300_000) {
+            clearInterval(timer);
+            debug("phone-command: reload run never settled; dropped");
+          }
+        }, 1000);
+      })();
+      return { action: "handled" };
+    }
+
+    // restart: the big hammer, run detached. This kills every Pi session,
+    // including this one, so the kill-and-restore runs outside any Pi process.
+    if (cmd === "restart") {
+      debug("input: phone restart requested");
+      s.phoneRunActive = false;
+      s.phoneRunTexts = [];
+      s.phoneRunError = null;
+      void (async () => {
+        try {
+          await sendDirectMessage(s.relay, "Restarting all Pi sessions now.", s.state);
+          debug("phone-command: restart confirmation sent");
+        } catch (err) {
+          debug("phone-command: restart confirmation failed", String(err));
+        }
+        const script = path.join(os.homedir(), ".pi", "agent", "skills", "share-nostr", "scripts", "restart-all-pi-sessions.sh");
+        try {
+          spawnSync("setsid", ["nohup", "sh", script], { detached: true, stdio: "ignore" });
+          debug("phone-command: restart script launched detached");
+        } catch (err) {
+          debug("phone-command: restart launch failed", String(err));
+        }
+      })();
+      return { action: "handled" };
+    }
+
     return { action: "continue" };
   });
 

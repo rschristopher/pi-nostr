@@ -61,7 +61,7 @@ This script must be run inside tmux. It creates a tmux window for each active to
 
 ## Restart all Pi sessions (nuclear option)
 
-When the user says "restart all" or "restart all Pi sessions", run:
+When the user says "restart" (the one-word phone control) or "restart all Pi sessions", run:
 
 ```
 setsid nohup ./scripts/restart-all-pi-sessions.sh >/tmp/restart-all.log 2>&1 &

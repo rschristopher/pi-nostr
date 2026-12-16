@@ -36,11 +36,13 @@ A phone run that settles with no assistant text still owes the phone an answer. 
 
 ## Session controls from the phone
 
-Exact texts are session controls instead of model input, with or without the `[via mobile] ` prefix:
+A message that is EXACTLY one word (case-insensitive, with or without the `[via mobile] ` prefix) is a session control instead of model input. Any other text — even a sentence containing the word — is left alone, so a normal message can never trigger a command. No control ever replies with a message whose text is a control word, so nothing can loop:
 
-- `compact` dispatches `/compact`. It works even mid-run: the command aborts the running turn and compacts, which is the recovery for a context too full to answer. The phone gets `Compacting context now.` first.
-- `clear context` dispatches the extension's `/clear-context` command, which does what you would do by hand: delete the current session file, start a fresh session in the same directory, and name it after the topic so the DM extension reconnects to the same conversation. When it is done, the phone gets `Context cleared. Fresh session started.` This is the purge recovery, reachable from Damus.
-- `restart all` is the nuclear option. The extension hands `scripts/restart-all-pi-sessions.sh` to a detached shell and this session dies with the rest: the script kills every `pi` process on the machine, SIGTERM then SIGKILL, and waits until the count of pi processes is zero before it runs the tmux restore, so every topic comes back with `pi --continue --name TOPIC`. The phone gets `Restarting all Pi sessions now.` first. Because the command kills the session it arrived in, the kill-and-restore must run outside any Pi process; that is why it is detached. It is for when things are broken, or to force every session onto the latest code.
+- `help` lists the available commands. The list goes to the phone, never back into the agent.
+- `compact` compacts the context by calling `ctx.compact()` directly. It works even mid-run: the call aborts the running turn and compacts, which is the recovery for a context too full to answer. The phone gets `Compacting context now.` first.
+- `clear` and `reset` dispatch the extension's `/clear-context` command, which does what you would do by hand: delete the current session file, start a fresh session in the same directory, and name it after the topic so the DM extension reconnects to the same conversation. When it is done, the phone gets `Context cleared. Fresh session started.` This is the purge recovery, reachable from Damus.
+- `reload` dispatches `/reload-runtime`, reloading extensions, skills, prompts, themes, and context files for this session.
+- `restart` is the nuclear option. The extension hands `scripts/restart-all-pi-sessions.sh` to a detached shell and this session dies with the rest: the script kills every `pi` process on the machine, SIGTERM then SIGKILL, and waits until the count of pi processes is zero before it runs the tmux restore, so every topic comes back with `pi --continue --name TOPIC`. The phone gets `Restarting all Pi sessions now.` first. Because the command kills the session it arrived in, the kill-and-restore must run outside any Pi process; that is why it is detached. It is for when things are broken, or to force every session onto the latest code.
 
 If the relay was down when the run settled, the reply is published on the next connect, preceded by one line announcing that the connection is back, so an outage never looks like a healthy conversation.
 
