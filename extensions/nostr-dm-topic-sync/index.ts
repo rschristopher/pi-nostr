@@ -641,7 +641,9 @@ export default function (pi: ExtensionAPI) {
     "clear - delete this session, start a fresh one\n" +
     "reset - delete this session, start a fresh one\n" +
     "reload - reload extensions and skills\n" +
-    "restart - restart all Pi sessions";
+    "restart - restart all Pi sessions\n" +
+    "archive - archive this topic (profile, allowlist, move dir)\n" +
+    "restore - restore tmux windows for the active topics";
 
   pi.on("input", async (event, ctx) => {
     const text = event.text.trim();
@@ -778,6 +780,64 @@ export default function (pi: ExtensionAPI) {
           debug("phone-command: restart script launched detached");
         } catch (err) {
           debug("phone-command: restart launch failed", String(err));
+        }
+      })();
+      return { action: "handled" };
+    }
+
+    // archive: archive THIS topic. The script updates the bot profile to an
+    // [archived] display name, removes the pubkey from the allowlist, and
+    // moves the topic directory to archived/. It runs detached because it
+    // ends this session's connection. The topic is this session's name.
+    if (cmd === "archive") {
+      const topic = s.state.topic;
+      debug("input: phone archive requested for", JSON.stringify(topic));
+      if (!topic) {
+        void sendDirectMessage(s.relay, "Error: no topic to archive. EOL", s.state).catch(() => {});
+        return { action: "handled" };
+      }
+      s.phoneRunActive = false;
+      s.phoneRunTexts = [];
+      s.phoneRunError = null;
+      void (async () => {
+        try {
+          await sendDirectMessage(s.relay, `Archiving ${topic} now.`, s.state);
+          debug("phone-command: archive confirmation sent");
+        } catch (err) {
+          debug("phone-command: archive confirmation failed", String(err));
+        }
+        const script = path.join(os.homedir(), ".pi", "agent", "skills", "share-nostr", "scripts", "archive-topic.sh");
+        try {
+          spawnSync("setsid", ["nohup", "sh", script, topic], { detached: true, stdio: "ignore" });
+          debug("phone-command: archive script launched detached", JSON.stringify(topic));
+        } catch (err) {
+          debug("phone-command: archive launch failed", String(err));
+        }
+      })();
+      return { action: "handled" };
+    }
+
+    // restore: restore tmux windows for the active topics. Runs detached;
+    // it only ever starts pi into a plain shell, never over a running
+    // program, so it is safe to fire from a session.
+    if (cmd === "restore") {
+      debug("input: phone restore requested");
+      s.phoneRunActive = false;
+      s.phoneRunTexts = [];
+      s.phoneRunError = null;
+      void (async () => {
+        try {
+          await sendDirectMessage(s.relay, "Restoring tmux windows now.", s.state);
+          debug("phone-command: restore confirmation sent");
+        } catch (err) {
+          debug("phone-command: restore confirmation failed", String(err));
+        }
+        const script = path.join(os.homedir(), ".pi", "agent", "skills", "share-nostr", "scripts", "restore-pi-nostr-tmux.sh");
+        try {
+          spawnSync("setsid", ["nohup", "sh", script], { detached: true, stdio: "ignore" });
+          debug("phone-command: restore script launched detached");
+        } catch (err) {
+          debug("phone-command: restore launch failed", String(err));
         }
       })();
       return { action: "handled" };
