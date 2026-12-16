@@ -110,12 +110,12 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_settled", () => {
-		// The run settled. If a dispatch went out while the agent was busy,
-		// the command was refused; clear the flag so the next check retries.
-		// If the reload landed, session_start already cleared it.
-		if (reloadQueued && triggerMtime() === lastSeenMtime) {
-			reloadQueued = false;
-		}
+		// The run settled. A dispatch sent while the agent was busy was
+		// refused ("wait for the current response to finish"); clear the
+		// in-flight flag unconditionally so checkTrigger retries now that the
+		// agent is idle. If the reload landed, session_start already cleared
+		// the flag and re-recorded the mtime, so nothing dispatches twice.
+		reloadQueued = false;
 		checkTrigger();
 	});
 
