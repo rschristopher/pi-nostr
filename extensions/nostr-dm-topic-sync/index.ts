@@ -289,9 +289,15 @@ let pendingPhoneRun: {
 let watcher: fs.FSWatcher | null = null;
 let watchTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
+// compactInFlight guards against a compact feedback loop: /compact aborts the
+// current run, and the abort can surface as another phone input. While a
+// compact is in flight, further compact requests are ignored until the run
+// settles (agent_settled clears the flag).
+let compactInFlight = false;
 let latestCtx: {
   isIdle(): boolean;
   hasPendingMessages(): boolean;
+  isStreaming: boolean;
   compact(options?: { customInstructions?: string }): void;
   newSession(options?: {
     withSession?: (replacement: ReplacementCtx) => Promise<void>;
@@ -339,13 +345,15 @@ function runCommandForPhone(
     const dispatch = () => {
       void pi.sendUserMessage(commandLine, { expandPromptTemplates: true });
     };
-    if (latestCtx && latestCtx.isIdle() && !latestCtx.hasPendingMessages()) {
+    const isReady = () =>
+      latestCtx && latestCtx.isIdle() && !latestCtx.hasPendingMessages() && !latestCtx.isStreaming;
+    if (isReady()) {
       dispatch();
       return;
     }
     const started = Date.now();
     const timer = setInterval(() => {
-      if (!latestCtx || (latestCtx.isIdle() && !latestCtx.hasPendingMessages())) {
+      if (isReady()) {
         clearInterval(timer);
         dispatch();
         return;
@@ -687,6 +695,14 @@ export default function (pi: ExtensionAPI) {
     const s = sync;
     if (!s) return { action: "continue" };
     if (bareLower === "compact" || bareLower === "/compact") {
+      // Guard against a feedback loop: /compact aborts the current run, and
+      // the abort can surface as another phone input. If a compact was just
+      // dispatched, ignore further compact requests until the run settles.
+      if (compactInFlight) {
+        debug("input: phone compact ignored, already in flight");
+        return { action: "handled" };
+      }
+      compactInFlight = true;
       debug("input: phone compact requested");
       runCommandForPhone(pi, s, "/compact", "Compacting context now.");
       return { action: "handled" };
@@ -837,6 +853,9 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", async (event, ctx) => {
     latestCtx = ctx;
     currentCtx = ctx;
+    // A settled run clears the compact guard, so the next compact request is
+    // allowed again.
+    compactInFlight = false;
     const s = sync;
     debug("agent_settled: phoneRunActive", s ? s.phoneRunActive : "no-sync", "aborted", event.aborted);
     if (s && s.phoneRunActive) {
