@@ -311,57 +311,6 @@ type ReplacementCtx = {
   ): Promise<void>;
 };
 
-// runCommandForPhone runs a slash command on behalf of a phone message, then
-// delivers the phone's confirmation as a normal turn. The command itself must
-// be dispatched when the agent is idle, because compact() and newSession()
-// abort or replace the current run. The phone is told first, so the turn that
-// carries the command cannot lose the confirmation.
-function runCommandForPhone(
-  pi: ExtensionAPI,
-  s: Sync,
-  commandLine: string,
-  confirmation: string,
-): void {
-  // The command aborts or replaces the run, so end the phone-run state first:
-  // a settled event from the aborted run must not send EOL for a command the
-  // phone asked for.
-  s.phoneRunActive = false;
-  s.phoneRunTexts = [];
-  s.phoneRunError = null;
-  void (async () => {
-    try {
-      await sendDirectMessage(s.relay, confirmation, s.state);
-      debug("phone-command: confirmation sent", JSON.stringify(commandLine));
-    } catch (err) {
-      debug("phone-command: confirmation failed", String(err));
-    }
-    // Dispatch the command itself only when idle: compact() and newSession()
-    // abort or replace the current run, which must finish first.
-    const dispatch = () => {
-      void pi.sendUserMessage(commandLine, { expandPromptTemplates: true });
-    };
-    const isReady = () =>
-      latestCtx && latestCtx.isIdle() && !latestCtx.hasPendingMessages() && !latestCtx.isStreaming;
-    if (isReady()) {
-      dispatch();
-      return;
-    }
-    const started = Date.now();
-    const timer = setInterval(() => {
-      if (isReady()) {
-        clearInterval(timer);
-        dispatch();
-        return;
-      }
-      // Give up after 5 minutes so a stuck run does not swallow the command.
-      if (Date.now() - started > 300_000) {
-        clearInterval(timer);
-        debug("phone-command: run never settled; command dropped", commandLine);
-      }
-    }, 1000);
-  })();
-}
-
 function teardown(): void {
   generation++;
   if (retryTimer) {
