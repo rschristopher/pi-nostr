@@ -629,21 +629,73 @@ export default function (pi: ExtensionAPI) {
   // sentence containing the word - is left alone, so a normal message can
   // never trigger a command.
   //
-  // Loop safety: no control ever sends a message whose text is one of these
-  // words. Confirmations go out as sendDirectMessage to the phone relay
-  // (outbound, never re-enters the agent), and the only commands dispatched
-  // via sendUserMessage are slash commands (/clear-context, /reload-runtime)
-  // whose text is not a control word, so the hook cannot re-fire on them.
+  // Loop safety: the hook translates each word into its slash command
+  // (/clear, /restart, ...) and dispatches that. Slash-command text is never
+  // a control word, so the hook cannot re-fire on a dispatch. Confirmations
+  // go out as sendDirectMessage to the phone relay (outbound, never re-enters
+  // the agent).
   const HELP_TEXT =
-    "Commands (one word, case-insensitive):\n" +
-    "help - list these commands\n" +
-    "compact - compact the context\n" +
-    "clear - delete this session, start a fresh one\n" +
-    "reset - delete this session, start a fresh one\n" +
-    "reload - reload extensions and skills\n" +
-    "restart - restart all Pi sessions\n" +
-    "archive - archive this topic (profile, allowlist, move dir)\n" +
-    "restore - restore tmux windows for the active topics";
+    "Commands (one word, case-insensitive; each has a slash twin):\n" +
+    "archive - archive this topic (profile, allowlist, move dir) (/archive)\n" +
+    "clear / reset - delete this session, start a fresh one (/clear)\n" +
+    "compact - compact the context (/compact)\n" +
+    "help - list these commands (/help)\n" +
+    "reload - reload extensions and skills (/reload)\n" +
+    "restart - restart all Pi sessions (/restart)\n" +
+    "restore - restore tmux windows for the active topics (/restore)";
+
+  // Every phone command has exactly one implementation: a slash command
+  // handler. The bare-word input hook below only translates the word into
+  // the slash command and dispatches it; nothing else performs an action.
+  // Dispatch goes through pi.sendUserMessage("/<name>"), which Pi runs as an
+  // extension command even mid-run. Slash-command text is never a control
+  // word, so the hook cannot re-fire on a dispatched command.
+  const scriptsDir = path.join(os.homedir(), ".pi", "agent", "skills", "share-nostr", "scripts");
+
+  // launchScript hands a script to a detached shell and returns whether it
+  // launched. Detached because these scripts outlive the session that started
+  // them: restart kills every pi process, archive ends this connection.
+  const launchScript = (script: string, ...args: string[]): boolean => {
+    try {
+      spawnSync("setsid", ["nohup", "sh", script, ...args], { detached: true, stdio: "ignore" });
+      return true;
+    } catch (err) {
+      debug("script: launch failed", script, String(err));
+      return false;
+    }
+  };
+
+  // runWhenIdle runs fn once the agent settles, so a command that replaces
+  // the session or aborts the run does not fight an in-flight turn. The phone
+  // path intercepts before the run starts, so this is instant there; the TUI
+  // path can arrive mid-run and waits. 300s cap: if a run never settles the
+  // command is dropped rather than fired into a broken session.
+  const runWhenIdle = (fn: () => void): void => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (!latestCtx || (latestCtx.isIdle() && !latestCtx.isStreaming && !latestCtx.hasPendingMessages())) {
+        clearInterval(timer);
+        fn();
+        return;
+      }
+      if (Date.now() - started > 300_000) {
+        clearInterval(timer);
+        debug("command: run never settled; command dropped");
+      }
+    }, 1000);
+  };
+
+  // notifyPhone sends a confirmation to the phone, outbound only. It never
+  // re-enters the agent, so it can never loop.
+  const notifyPhone = async (text: string): Promise<void> => {
+    const s = sync;
+    if (!s) return;
+    try {
+      await sendDirectMessage(s.relay, text, s.state);
+    } catch (err) {
+      debug("command: phone confirmation failed", String(err));
+    }
+  };
 
   pi.on("input", async (event, ctx) => {
     const text = event.text.trim();
@@ -654,205 +706,66 @@ export default function (pi: ExtensionAPI) {
     const s = sync;
     if (!s) return { action: "continue" };
 
-    // help: list the commands. The reply is sent to the phone, never back
-    // into the agent, so it cannot loop.
+    // Each control word is a one-line translation into its slash command,
+    // dispatched when the agent settles. The slash text is never a control
+    // word, so the hook cannot re-fire on a dispatch. The command handlers
+    // registered below do all of the actual work.
+    //
+    // help is the one exception: its reply goes to the phone and never back
+    // into the agent, and Pi has no built-in /help, so there is nothing for
+    // a slash command to do. The handler below only answers the phone.
+    const SLASH_COMMANDS: Record<string, string> = {
+      clear: "/clear",
+      reset: "/clear",
+      compact: "/compact",
+      reload: "/reload",
+      restart: "/restart",
+      archive: "/archive",
+      restore: "/restore",
+    };
+
     if (cmd === "help") {
       debug("input: phone help requested");
       s.phoneRunActive = false;
       s.phoneRunTexts = [];
       s.phoneRunError = null;
-      void sendDirectMessage(s.relay, HELP_TEXT, s.state).catch((err) =>
-        debug("phone-command: help failed", String(err)),
-      );
+      void notifyPhone(HELP_TEXT);
       return { action: "handled" };
     }
 
-    // compact: compact directly via ctx.compact(). Do NOT send "/compact" as
-    // a message: that text would re-enter this hook and match again, looping.
-    // The API call compounds nothing. The confirmation goes to the phone only.
-    if (cmd === "compact") {
-      debug("input: phone compact requested");
+    const slash = SLASH_COMMANDS[cmd];
+    if (slash) {
+      debug("input: phone", cmd, "->", slash);
       s.phoneRunActive = false;
       s.phoneRunTexts = [];
       s.phoneRunError = null;
-      void (async () => {
-        try {
-          await sendDirectMessage(s.relay, "Compacting context now.", s.state);
-          debug("phone-command: compact confirmation sent");
-        } catch (err) {
-          debug("phone-command: compact confirmation failed", String(err));
-        }
-        // compact() aborts the current run, so wait for idle first.
-        const started = Date.now();
-        const timer = setInterval(() => {
-          if (!latestCtx || (latestCtx.isIdle() && !latestCtx.isStreaming && !latestCtx.hasPendingMessages())) {
-            clearInterval(timer);
-            try {
-              latestCtx?.compact();
-              debug("phone-command: compact dispatched");
-            } catch (err) {
-              debug("phone-command: compact failed", String(err));
-            }
-            return;
-          }
-          if (Date.now() - started > 300_000) {
-            clearInterval(timer);
-            debug("phone-command: run never settled; compact dropped");
-          }
-        }, 1000);
-      })();
-      return { action: "handled" };
-    }
-
-    // clear / reset: delete this session, start a fresh one named after the
-    // topic. Dispatched as the /clear-context slash command, whose text is
-    // not a control word, so the hook cannot re-fire on it.
-    if (cmd === "clear" || cmd === "reset") {
-      debug("input: phone clear-context requested (", cmd, ")");
-      s.phoneRunActive = false;
-      s.phoneRunTexts = [];
-      s.phoneRunError = null;
-      void (async () => {
-        const dispatch = () => {
-          void pi.sendUserMessage("/clear-context", { expandPromptTemplates: true });
-        };
-        const started = Date.now();
-        const timer = setInterval(() => {
-          if (!latestCtx || (latestCtx.isIdle() && !latestCtx.hasPendingMessages())) {
-            clearInterval(timer);
-            dispatch();
-            return;
-          }
-          if (Date.now() - started > 300_000) {
-            clearInterval(timer);
-            debug("phone-command: clear-context run never settled; dropped");
-          }
-        }, 1000);
-      })();
-      return { action: "handled" };
-    }
-
-    // reload: dispatch the /reload-runtime slash command. Its text is not a
-    // control word, so the hook cannot re-fire on it. The confirmation is the
-    // reload itself; no message is needed.
-    if (cmd === "reload") {
-      debug("input: phone reload requested");
-      s.phoneRunActive = false;
-      s.phoneRunTexts = [];
-      s.phoneRunError = null;
-      void (async () => {
-        const dispatch = () => {
-          void pi.sendUserMessage("/reload-runtime", { expandPromptTemplates: true });
-        };
-        const started = Date.now();
-        const timer = setInterval(() => {
-          if (!latestCtx || (latestCtx.isIdle() && !latestCtx.hasPendingMessages())) {
-            clearInterval(timer);
-            dispatch();
-            return;
-          }
-          if (Date.now() - started > 300_000) {
-            clearInterval(timer);
-            debug("phone-command: reload run never settled; dropped");
-          }
-        }, 1000);
-      })();
-      return { action: "handled" };
-    }
-
-    // restart: the big hammer, run detached. This kills every Pi session,
-    // including this one, so the kill-and-restore runs outside any Pi process.
-    if (cmd === "restart") {
-      debug("input: phone restart requested");
-      s.phoneRunActive = false;
-      s.phoneRunTexts = [];
-      s.phoneRunError = null;
-      void (async () => {
-        try {
-          await sendDirectMessage(s.relay, "Restarting all Pi sessions now.", s.state);
-          debug("phone-command: restart confirmation sent");
-        } catch (err) {
-          debug("phone-command: restart confirmation failed", String(err));
-        }
-        const script = path.join(os.homedir(), ".pi", "agent", "skills", "share-nostr", "scripts", "restart-all-pi-sessions.sh");
-        try {
-          spawnSync("setsid", ["nohup", "sh", script], { detached: true, stdio: "ignore" });
-          debug("phone-command: restart script launched detached");
-        } catch (err) {
-          debug("phone-command: restart launch failed", String(err));
-        }
-      })();
-      return { action: "handled" };
-    }
-
-    // archive: archive THIS topic. The script updates the bot profile to an
-    // [archived] display name, removes the pubkey from the allowlist, and
-    // moves the topic directory to archived/. It runs detached because it
-    // ends this session's connection. The topic is this session's name.
-    if (cmd === "archive") {
-      const topic = s.state.topic;
-      debug("input: phone archive requested for", JSON.stringify(topic));
-      if (!topic) {
-        void sendDirectMessage(s.relay, "Error: no topic to archive. EOL", s.state).catch(() => {});
-        return { action: "handled" };
-      }
-      s.phoneRunActive = false;
-      s.phoneRunTexts = [];
-      s.phoneRunError = null;
-      void (async () => {
-        try {
-          await sendDirectMessage(s.relay, `Archiving ${topic} now.`, s.state);
-          debug("phone-command: archive confirmation sent");
-        } catch (err) {
-          debug("phone-command: archive confirmation failed", String(err));
-        }
-        const script = path.join(os.homedir(), ".pi", "agent", "skills", "share-nostr", "scripts", "archive-topic.sh");
-        try {
-          spawnSync("setsid", ["nohup", "sh", script, topic], { detached: true, stdio: "ignore" });
-          debug("phone-command: archive script launched detached", JSON.stringify(topic));
-        } catch (err) {
-          debug("phone-command: archive launch failed", String(err));
-        }
-      })();
-      return { action: "handled" };
-    }
-
-    // restore: restore tmux windows for the active topics. Runs detached;
-    // it only ever starts pi into a plain shell, never over a running
-    // program, so it is safe to fire from a session.
-    if (cmd === "restore") {
-      debug("input: phone restore requested");
-      s.phoneRunActive = false;
-      s.phoneRunTexts = [];
-      s.phoneRunError = null;
-      void (async () => {
-        try {
-          await sendDirectMessage(s.relay, "Restoring tmux windows now.", s.state);
-          debug("phone-command: restore confirmation sent");
-        } catch (err) {
-          debug("phone-command: restore confirmation failed", String(err));
-        }
-        const script = path.join(os.homedir(), ".pi", "agent", "skills", "share-nostr", "scripts", "restore-pi-nostr-tmux.sh");
-        try {
-          spawnSync("setsid", ["nohup", "sh", script], { detached: true, stdio: "ignore" });
-          debug("phone-command: restore script launched detached");
-        } catch (err) {
-          debug("phone-command: restore launch failed", String(err));
-        }
-      })();
+      runWhenIdle(() => {
+        void pi.sendUserMessage(slash, { expandPromptTemplates: true });
+      });
       return { action: "handled" };
     }
 
     return { action: "continue" };
   });
 
-  // The clear-context command: the manual recovery, done from prose. It
-  // deletes the current session file, starts a fresh session in the same
-  // directory, names it after the topic, and tells the phone it is done.
-  // It can only run when the agent is idle, because it replaces the session,
-  // so the input handler dispatches it after the current run settles.
-  pi.registerCommand("clear-context", {
-    description: "Delete this session, start a fresh one named after the topic (phone: clear context)",
+  // /help: list the commands. Pi has no built-in /help. The list goes to the
+  // phone relay when a session is connected, so `help` from Damus answers
+  // there; typed in the TUI with no relay connection it does nothing visible,
+  // which is why the phone word is the primary way to ask for it.
+  pi.registerCommand("help", {
+    description: "List the phone session commands and their slash equivalents (phone: help)",
+    handler: async () => {
+      debug("command: help requested");
+      await notifyPhone(HELP_TEXT);
+    },
+  });
+
+  // /clear: the manual recovery, done from prose. It deletes the current
+  // session file, starts a fresh session in the same directory, names it
+  // after the topic, and tells the phone it is done. The phone's clear and
+  // reset words both dispatch here.
+  pi.registerCommand("clear", {
+    description: "Delete this session, start a fresh one named after the topic (phone: clear, reset)",
     handler: async (_args: string, cmdCtx: ExtensionCommandContext) => {
       const s = sync;
       const topic = s ? s.state.topic : undefined;
@@ -861,9 +774,9 @@ export default function (pi: ExtensionAPI) {
       if (oldSessionFile) {
         try {
           fs.unlinkSync(oldSessionFile);
-          debug("command: clear-context deleted", oldSessionFile);
+          debug("command: clear deleted", oldSessionFile);
         } catch (err) {
-          debug("command: clear-context delete failed", String(err));
+          debug("command: clear delete failed", String(err));
         }
       }
       const result = await cmdCtx.newSession({
@@ -882,14 +795,59 @@ export default function (pi: ExtensionAPI) {
           if (s) {
             try {
               await sendDirectMessage(s.relay, "Context cleared. Fresh session started.", s.state);
-              debug("command: clear-context confirmation sent");
+              debug("command: clear confirmation sent");
             } catch (err) {
-              debug("command: clear-context confirmation failed", String(err));
+              debug("command: clear confirmation failed", String(err));
             }
           }
         },
       });
-      debug("command: clear-context", result.cancelled ? "cancelled" : "done");
+      debug("command: clear", result.cancelled ? "cancelled" : "done");
+    },
+  });
+
+  // /restart: the big hammer, run detached. This kills every Pi session,
+  // including this one, so the kill-and-restore runs outside any Pi process.
+  pi.registerCommand("restart", {
+    description: "Restart every Pi session on this machine (phone: restart)",
+    handler: async () => {
+      debug("command: restart requested");
+      await notifyPhone("Restarting all Pi sessions now.");
+      const launched = launchScript(path.join(scriptsDir, "restart-all-pi-sessions.sh"));
+      debug("command: restart script launched detached", String(launched));
+    },
+  });
+
+  // /archive: archive THIS topic. The script updates the bot profile to an
+  // [archived] display name, removes the pubkey from the allowlist, and
+  // moves the topic directory to archived/. It runs detached because it ends
+  // this session's connection. The topic is this session's name.
+  pi.registerCommand("archive", {
+    description: "Archive this topic: profile, allowlist, move the topic dir (phone: archive)",
+    handler: async () => {
+      const s = sync;
+      const topic = s ? s.state.topic : undefined;
+      debug("command: archive requested for", JSON.stringify(topic));
+      if (!topic) {
+        await notifyPhone("Error: no topic to archive. EOL");
+        return;
+      }
+      await notifyPhone(`Archiving ${topic} now.`);
+      const launched = launchScript(path.join(scriptsDir, "archive-topic.sh"), topic);
+      debug("command: archive script launched detached", String(launched));
+    },
+  });
+
+  // /restore: restore tmux windows for the active topics. Runs detached; it
+  // only ever starts pi into a plain shell, never over a running program,
+  // so it is safe to fire from a session.
+  pi.registerCommand("restore", {
+    description: "Restore tmux windows for the active topics (phone: restore)",
+    handler: async () => {
+      debug("command: restore requested");
+      await notifyPhone("Restoring tmux windows now.");
+      const launched = launchScript(path.join(scriptsDir, "restore-pi-nostr-tmux.sh"));
+      debug("command: restore script launched detached", String(launched));
     },
   });
 
