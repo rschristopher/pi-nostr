@@ -50,10 +50,13 @@ func Start(configPath, dbPath string) (*khatru.Relay, *boltdb.BoltBackend, error
 	server.Info.Name = "private mailbox"
 	server.Info.Description = "Private mailbox for one computer and one phone."
 	server.UseEventstore(db, 500)
-	// Prune the mailboxes on a ticker. A no-since subscription is answered
-	// oldest-first and stops at the 500-event query cap, so an inbox that
-	// grows past the cap hides every newer event. Pruning each recipient's
-	// gift wraps back under the cap keeps the whole mailbox inside one query.
+	// Prune the mailboxes once at startup and then on a ticker. A no-since
+	// subscription is answered oldest-first and stops at the 500-event query
+	// cap, so an inbox that grows past the cap hides every newer event.
+	// Pruning each recipient's gift wraps back under the cap keeps the whole
+	// mailbox inside one query. The startup pass trims a mailbox that is
+	// already over the cap the moment the relay comes up.
+	pruneOnce(configPath, db)
 	go pruneLoop(configPath, db)
 	// Log every subscription filter that arrives. On a private mailbox this
 	// is a short list, and it is the only way to see what clients ask for.
@@ -84,6 +87,30 @@ func Start(configPath, dbPath string) (*khatru.Relay, *boltdb.BoltBackend, error
 	return server, db, nil
 }
 
+// pruneOnce trims every accepted recipient's gift wraps a single time.
+func pruneOnce(configPath string, db *boltdb.BoltBackend) {
+	file, err := config.Load(configPath)
+	if err != nil {
+		logf("prune: config unreadable: %s", err)
+		return
+	}
+	var filters []nostr.Filter
+	for _, pk := range file.AcceptedPubkeys {
+		filters = append(filters, nostr.Filter{
+			Kinds: []nostr.Kind{nostr.KindGiftWrap},
+			Tags:  nostr.TagMap{"p": []string{pk}},
+		})
+	}
+	deleted, err := retention.Prune(db, filters)
+	if err != nil {
+		logf("prune: %s", err)
+		return
+	}
+	if deleted > 0 {
+		logf("prune: deleted %d old gift wrap(s)", deleted)
+	}
+}
+
 // pruneLoop trims every accepted recipient's gift wraps on a ticker, so no
 // mailbox grows past the query cap. A gift wrap is only ciphertext; the keys
 // live on the phone and in the topic directories, so deleting stored wraps
@@ -91,26 +118,7 @@ func Start(configPath, dbPath string) (*khatru.Relay, *boltdb.BoltBackend, error
 func pruneLoop(configPath string, db *boltdb.BoltBackend) {
 	for {
 		time.Sleep(retentionInterval)
-		file, err := config.Load(configPath)
-		if err != nil {
-			logf("prune: config unreadable: %s", err)
-			continue
-		}
-		var filters []nostr.Filter
-		for _, pk := range file.AcceptedPubkeys {
-			filters = append(filters, nostr.Filter{
-				Kinds: []nostr.Kind{nostr.KindGiftWrap},
-				Tags:  nostr.TagMap{"p": []string{pk}},
-			})
-		}
-		deleted, err := retention.Prune(db, filters)
-		if err != nil {
-			logf("prune: %s", err)
-			continue
-		}
-		if deleted > 0 {
-			logf("prune: deleted %d old gift wrap(s)", deleted)
-		}
+		pruneOnce(configPath, db)
 	}
 }
 
