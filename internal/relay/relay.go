@@ -57,11 +57,12 @@ func Start(configPath, dbPath string) (*khatru.Relay, *boltdb.BoltBackend, error
 	// past the cap.
 	server.UseEventstore(db, maxQueryLimit)
 	// Prune the mailboxes once at startup and then on a ticker. A no-since
-	// subscription is answered oldest-first and stops at the 500-event query
-	// cap, so an inbox that grows past the cap hides every newer event.
-	// Pruning each recipient's gift wraps back under the cap keeps the whole
-	// mailbox inside one query. The startup pass trims a mailbox that is
-	// already over the cap the moment the relay comes up.
+	// subscription is answered oldest-first and stops at the query cap, so an
+	// inbox that grows past the cap hides every newer event. Pruning groups
+	// each recipient's gift wraps by DM thread and trims every thread back
+	// under its cap, which keeps the whole mailbox inside one query without
+	// ever emptying a thread. The startup pass trims a mailbox that is
+	// already over a cap the moment the relay comes up.
 	pruneOnce(configPath, db)
 	go pruneLoop(configPath, db)
 	// Log every subscription filter that arrives. On a private mailbox this
@@ -93,7 +94,8 @@ func Start(configPath, dbPath string) (*khatru.Relay, *boltdb.BoltBackend, error
 	return server, db, nil
 }
 
-// pruneOnce trims every accepted recipient's gift wraps a single time.
+// pruneOnce trims every accepted recipient's gift wraps per DM thread, a
+// single time.
 func pruneOnce(configPath string, db *boltdb.BoltBackend) {
 	file, err := config.Load(configPath)
 	if err != nil {
@@ -117,10 +119,11 @@ func pruneOnce(configPath string, db *boltdb.BoltBackend) {
 	}
 }
 
-// pruneLoop trims every accepted recipient's gift wraps on a ticker, so no
-// mailbox grows past the query cap. A gift wrap is only ciphertext; the keys
-// live on the phone and in the topic directories, so deleting stored wraps
-// loses nothing and keeps subscriptions complete.
+// pruneLoop trims every accepted recipient's gift wraps per DM thread on a
+// ticker, so no mailbox grows past the query cap and no thread is ever
+// pruned empty. A gift wrap is only ciphertext; the keys live on the phone
+// and in the topic directories, so deleting stored wraps loses nothing and
+// keeps subscriptions complete.
 func pruneLoop(configPath string, db *boltdb.BoltBackend) {
 	for {
 		time.Sleep(retentionInterval)
@@ -134,8 +137,8 @@ const retentionInterval = time.Hour
 
 // maxQueryLimit is the per-subscription event cap the boltdb eventstore
 // enforces: a subscription is answered oldest-first and stops here. It must
-// stay above retention.MaxWrapsPerRecipient so a full mailbox still fits
-// inside one query window.
+// stay above retention.MaxWrapsPerThread times the number of DM threads, so
+// a full mailbox still fits inside one query window.
 const maxQueryLimit = 5000
 
 // Listen serves the relay on the address in the config. The address must be 127.0.0.1.

@@ -18,9 +18,10 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Relay } from "nostr-tools/relay";
-import { getPublicKey, finalizeEvent } from "nostr-tools";
+import { getPublicKey, finalizeEvent, generateSecretKey } from "nostr-tools";
 import type { Event } from "nostr-tools";
-import { wrapEvent, unwrapEvent } from "nostr-tools/nip59";
+import { createRumor, createSeal, unwrapEvent } from "nostr-tools/nip59";
+import { encrypt, getConversationKey } from "nostr-tools/nip44";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -202,15 +203,37 @@ function readDirectMessage(event: Event, state: TopicState): { id: string; text:
   return { id: event.id, text: rumor.content, timestamp: rumor.created_at };
 }
 
-// sendDirectMessage publishes one text message to the user's key as a NIP-17
-// DM from the topic key. All wrapping details live here.
-async function sendDirectMessage(relay: Relay, text: string, state: TopicState): Promise<void> {
-  debug("sendDirectMessage: publishing", JSON.stringify(text).slice(0, 60));
-  const wrap = wrapEvent(
+// wrapWithThread builds the NIP-17 gift wrap by hand instead of calling
+// wrapEvent, because wrapEvent hardcodes the tag list. The relay's retention
+// groups a recipient's wraps into DM threads by a visible "t" tag naming the
+// topic, and prunes per thread, so no thread is ever pruned empty. The tag
+// sits on the outer wrap, outside the seal: the recipient decrypts the rumor
+// exactly as before and ignores the tag. The throwaway signing key and the
+// randomized past timestamp match what wrapEvent does.
+function wrapWithThread(text: string, state: TopicState): Event {
+  const rumor = createRumor(
     { kind: 14, content: text, tags: [["p", state.userPubkey]] },
     state.secret,
-    state.userPubkey,
   );
+  const seal = createSeal(rumor, state.secret, state.userPubkey);
+  const randomKey = generateSecretKey();
+  return finalizeEvent(
+    {
+      kind: 1059,
+      content: encrypt(JSON.stringify(seal), getConversationKey(randomKey, state.userPubkey)),
+      created_at: Math.round(Date.now() / 1000 - Math.random() * 172800),
+      tags: [["p", state.userPubkey], ["t", state.topic]],
+    },
+    randomKey,
+  );
+}
+
+// sendDirectMessage publishes one text message to the user's key as a NIP-17
+// DM from the topic key, tagged with the topic so retention keeps the thread
+// alive. All wrapping details live here.
+async function sendDirectMessage(relay: Relay, text: string, state: TopicState): Promise<void> {
+  debug("sendDirectMessage: publishing", JSON.stringify(text).slice(0, 60));
+  const wrap = wrapWithThread(text, state);
   await relay.publish(wrap);
 }
 

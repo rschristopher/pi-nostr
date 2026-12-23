@@ -132,7 +132,7 @@ func Run(ctx context.Context, home, topic, summary, picture string, updateProfil
 
 	sent := false
 	if first {
-		if err := publishSummary(ctx, conn, signer, user, summary); err != nil {
+		if err := publishSummary(ctx, conn, signer, user, topic, summary); err != nil {
 			return Result{}, err
 		}
 		if err := os.WriteFile(introducedPath, nil, 0o600); err != nil {
@@ -294,8 +294,15 @@ func publishInbox(ctx context.Context, conn *nostr.Relay, signer keyer.KeySigner
 	})
 }
 
-func publishSummary(ctx context.Context, conn *nostr.Relay, signer keyer.KeySigner, user nostr.PubKey, summary string) error {
-	_, toUser, err := nip17.PrepareMessage(ctx, summary, nil, signer, user, nil)
+func publishSummary(ctx context.Context, conn *nostr.Relay, signer keyer.KeySigner, user nostr.PubKey, topic, summary string) error {
+	// Stamp the topic as a visible "t" tag on the gift wrap, the same way the
+	// extension tags its replies. The relay's retention groups a recipient's
+	// wraps into DM threads by that tag and prunes per thread, so the first
+	// message of a thread is protected like every later one.
+	stampThread := func(event *nostr.Event) {
+		event.Tags = append(event.Tags, nostr.Tag{"t", topic})
+	}
+	_, toUser, err := nip17.PrepareMessage(ctx, summary, nil, signer, user, stampThread)
 	if err != nil {
 		return err
 	}
