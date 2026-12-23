@@ -49,7 +49,13 @@ func Start(configPath, dbPath string) (*khatru.Relay, *boltdb.BoltBackend, error
 	server := khatru.NewRelay()
 	server.Info.Name = "private mailbox"
 	server.Info.Description = "Private mailbox for one computer and one phone."
-	server.UseEventstore(db, 500)
+	// The query cap bounds how many events one subscription returns, oldest
+	// first. 500 was khatru's default and too small: a busy mailbox pushed
+	// old replies out of the window and Damus lost whole threads on
+	// re-sync. This mailbox is one machine and one phone on a small bbolt
+	// file, so the window is generous; retention keeps it from growing
+	// past the cap.
+	server.UseEventstore(db, maxQueryLimit)
 	// Prune the mailboxes once at startup and then on a ticker. A no-since
 	// subscription is answered oldest-first and stops at the 500-event query
 	// cap, so an inbox that grows past the cap hides every newer event.
@@ -125,6 +131,12 @@ func pruneLoop(configPath string, db *boltdb.BoltBackend) {
 // retentionInterval is how often the mailbox prune runs. Mailboxes grow by a
 // few messages an hour at most, so an hour is far more often than needed.
 const retentionInterval = time.Hour
+
+// maxQueryLimit is the per-subscription event cap the boltdb eventstore
+// enforces: a subscription is answered oldest-first and stops here. It must
+// stay above retention.MaxWrapsPerRecipient so a full mailbox still fits
+// inside one query window.
+const maxQueryLimit = 5000
 
 // Listen serves the relay on the address in the config. The address must be 127.0.0.1.
 func Listen(configPath string) error {

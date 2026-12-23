@@ -14,9 +14,11 @@ import (
 )
 
 // MaxWrapsPerRecipient is the count a single recipient's gift wraps are kept
-// under. It must stay below the relay's max query limit (500) so a fresh
+// under. It must stay below the relay's max query limit (5000) so a fresh
 // no-since subscription always returns the whole mailbox, newest included.
-const MaxWrapsPerRecipient = 200
+// 2000 covers a very active topic for months; the relay prunes old wraps
+// because they are only ciphertext and the phone keeps its own copies.
+const MaxWrapsPerRecipient = 2000
 
 // Prune deletes the oldest gift wraps addressed to each recipient in
 // filters, until every recipient has at most MaxWrapsPerRecipient stored.
@@ -35,8 +37,9 @@ func Prune(backend eventstore.Store, filters []nostr.Filter) (int, error) {
 		var wraps []wrap
 		// Scan generously: a bounded query only ever returns the newest wraps,
 		// so the whole mailbox must be collected before the sort can decide
-		// which are the oldest.
-		for event := range backend.QueryEvents(filter, 10000) {
+		// which are the oldest. The scan limit must exceed the cap with room
+		// to spare so the excess is always visible.
+		for event := range backend.QueryEvents(filter, MaxWrapsPerRecipient*5) {
 			if event.Kind != nostr.KindGiftWrap {
 				continue
 			}

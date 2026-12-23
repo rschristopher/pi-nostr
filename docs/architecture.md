@@ -40,7 +40,7 @@ On startup it reads `relay` from `config.json` and exits unless the host is `127
 
 Any other kind is rejected. The same event id is stored once. An event over 64 KB is rejected.
 
-The boltdb eventstore answers a subscription with its oldest events first and stops at a 500-event query cap, so a mailbox that grows past 500 gift wraps hides every newer one: replies get stored but never returned. The relay therefore prunes each accepted recipient's gift wraps back under a 200-wrap cap every hour (`internal/retention`). A stored gift wrap is only ciphertext — the keys live on the phone and in the topic directories — so deleting old wraps loses nothing, and every mailbox stays inside one query window.
+The boltdb eventstore answers a subscription with its oldest events first and stops at a per-subscription query cap, so a mailbox that grows past the cap hides every newer one: replies get stored but never returned. The relay sets the cap to 5000 events and prunes each accepted recipient's gift wraps back under a 2000-wrap cap at startup and every hour (`internal/retention`), so every mailbox stays inside one query window. A stored gift wrap is only ciphertext — the keys live on the phone and in the topic directories — so deleting old wraps loses nothing the phone cannot refetch.
 
 Tests cover one accepted gift wrap, one accepted profile, one rejected kind, and pruning.
 
