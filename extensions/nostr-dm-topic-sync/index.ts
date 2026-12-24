@@ -28,6 +28,22 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 const PREFIX = "[via mobile] ";
+
+// CONTROL_WORDS are the phone command words, in one place so every consumer
+// agrees on what is a command: the input hook translates them, and onevent
+// must NOT flip the hourglass for them (a command owes no model reply, so a
+// command must never light the "reply on the way" photo).
+const CONTROL_WORDS = new Set([
+  "help",
+  "compact",
+  "reload",
+  "stop",
+  "clear",
+  "reset",
+  "restart",
+  "archive",
+  "restore",
+]);
 // WORKING_PHOTO_URL is the hourglass photo shown while a reply is pending.
 // The topic's own photo, from profile.json, returns when the reply is out.
 const WORKING_PHOTO_URL = "https://github.githubassets.com/images/icons/emoji/unicode/23f3.png";
@@ -537,7 +553,13 @@ async function connect(pi: ExtensionAPI): Promise<void> {
       // moment it is queued, not when the run starts: the queue can wait
       // minutes behind a busy run, and a silent thread looks dead. Already
       // seen wraps are re-delivered on every reconnect and never reach here.
-      if (!s.hourglass) {
+      // A phone command is not a message: it owes no model reply, so it must
+      // not light the hourglass. The input hook handles it and clears any
+      // stale photo itself.
+      const body = messageTextOf(event, s.state);
+      if (body && CONTROL_WORDS.has(commandWordOf(body))) {
+        debug("onevent: phone command, no hourglass");
+      } else if (!s.hourglass) {
         s.hourglass = true;
         void setPhoto(s.relay, s.state, WORKING_PHOTO_URL).catch((err) =>
           debug("onevent: hourglass photo failed", String(err)),
@@ -612,6 +634,27 @@ function watchTopicsDir(pi: ExtensionAPI): void {
   } catch {
     watcher = null;
   }
+}
+
+// messageTextOf returns the decrypted text of a gift wrap, or null when the
+// wrap cannot be read. onevent uses it to tell a phone command from a real
+// message before deciding whether the hourglass applies.
+function messageTextOf(event: Event, state: TopicState): string | null {
+  try {
+    const rumor = unwrapEvent(event, state.secret);
+    return typeof rumor.content === "string" ? rumor.content : null;
+  } catch {
+    return null;
+  }
+}
+
+// commandWordOf strips the mobile prefix and lowercases, the same rule the
+// input hook uses: the whole message must be exactly one command word.
+function commandWordOf(text: string): string {
+  const bare = text.trim().startsWith(PREFIX)
+    ? text.trim().slice(PREFIX.length).trim()
+    : text.trim();
+  return bare.toLowerCase();
 }
 
 // drain delivers one queued message at a time, in order, and only when Pi is
@@ -868,6 +911,15 @@ export default function (pi: ExtensionAPI) {
       s.phoneRunActive = false;
       s.phoneRunTexts = [];
       s.phoneRunError = null;
+      // An aborted turn owes no reply, so an hourglass with an empty queue is
+      // stale the moment stop lands. Clear it here rather than waiting for
+      // the settled handler, so the photo is never stuck on a stopped turn.
+      if (s.hourglass && s.queue.length === 0) {
+        s.hourglass = false;
+        void setPhoto(s.relay, s.state, defaultPhoto(s.state)).catch((err) =>
+          debug("command: stop cleared the hourglass", String(err)),
+        );
+      }
       void notifyPhone(wasRunning ? "Stopped the running turn." : "Already idle; nothing to stop.");
       return { action: "handled" };
     }
