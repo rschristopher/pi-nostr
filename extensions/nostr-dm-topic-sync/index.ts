@@ -37,6 +37,7 @@ const CONTROL_WORDS = new Set([
   "help",
   "compact",
   "reload",
+  "status",
   "stop",
   "clear",
   "reset",
@@ -331,6 +332,13 @@ let pendingPhoneRun: {
 let watcher: fs.FSWatcher | null = null;
 let watchTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
+// thinkingTail holds the last few non-empty lines of the streaming assistant
+// text, captured from message_update events. The status command reads it to
+// show what the running turn is saying, completely deterministically: no
+// model call, no pane scraping, just the captured tail.
+const THINKING_TAIL_LINES = 6;
+let thinkingTail: string[] = [];
+
 let latestCtx: {
   isIdle(): boolean;
   hasPendingMessages(): boolean;
@@ -737,7 +745,7 @@ export default function (pi: ExtensionAPI) {
   // go out as sendDirectMessage to the phone relay (outbound, never re-enters
   // the agent).
   const HELP_TEXT =
-    "Commands (one word, case-insensitive; each has a slash twin):\n" +
+    "Agent commands (one word, case-insensitive; each has a slash twin):\n" +
     "archive - archive this topic (profile, allowlist, move dir) (/archive)\n" +
     "clear / reset - delete this session, start a fresh one (/clear)\n" +
     "compact - compact the context (/compact)\n" +
@@ -745,7 +753,9 @@ export default function (pi: ExtensionAPI) {
     "reload - reload extensions and skills (/reload-runtime)\n" +
     "restart - restart all Pi sessions (/restart)\n" +
     "restore - restore tmux windows for the active topics (/restore)\n" +
-    "stop - interrupt the running turn immediately, like Esc (no slash twin)";
+    "\nMobile-only commands (no slash twin):\n" +
+    "status - report idle or running, plus the last lines of thinking\n" +
+    "stop - interrupt the running turn immediately, like Esc";
 
   // Every phone command has exactly one implementation. Most are slash
   // command handlers: the bare-word input hook translates the word into the
@@ -893,6 +903,28 @@ export default function (pi: ExtensionAPI) {
           void pi.sendUserMessage("/reload-runtime", { expandPromptTemplates: true });
         })();
       });
+      return { action: "handled" };
+    }
+
+    if (cmd === "status") {
+      // The session snapshot: idle or running, and when running, the last
+      // captured lines of assistant text. Completely deterministic: it reads
+      // the session's own state and the tail captured from message_update.
+      // No model call, no pane scraping, no waiting for the run to settle.
+      debug("input: phone status requested");
+      const ctx = latestCtx;
+      const running = ctx ? !ctx.isIdle() : false;
+      const queued = s.queue.length;
+      let reply = running ? "Status: running." : "Status: idle.";
+      if (queued > 0) {
+        reply += ` ${queued} message(s) queued.`;
+      }
+      if (running && thinkingTail.length > 0) {
+        reply += "\nLast thinking:\n" + thinkingTail.join("\n");
+      } else if (running) {
+        reply += " No thinking text captured yet.";
+      }
+      void notifyPhone(reply);
       return { action: "handled" };
     }
 
@@ -1067,6 +1099,23 @@ export default function (pi: ExtensionAPI) {
       watcher = null;
     }
     latestCtx = null;
+  });
+
+  // message_update fires for every streaming assistant token. Capture the
+  // tail of the accumulated text so the status command can show what the
+  // running turn is saying. The handler only slices strings: no I/O, no
+  // model calls, nothing that can slow a stream or fail.
+  pi.on("message_update", (event) => {
+    const message = (event as { message?: { role?: string; content?: unknown } }).message;
+    if (!message || message.role !== "assistant") return;
+    const content = Array.isArray(message.content) ? message.content : [];
+    let text = "";
+    for (const block of content) {
+      const b = block as { type?: string; text?: string };
+      if (b && b.type === "text" && typeof b.text === "string") text += b.text;
+    }
+    const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+    thinkingTail = lines.slice(-THINKING_TAIL_LINES);
   });
 
   pi.on("agent_end", (event) => {
