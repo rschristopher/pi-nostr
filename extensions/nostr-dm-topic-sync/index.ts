@@ -500,20 +500,21 @@ async function connect(pi: ExtensionAPI): Promise<void> {
     }
   }
 
+  // A clean connect with no phone run in flight means the thread owes nothing:
+  // the photo must be the topic's own. This clears a stale hourglass left by
+  // a crashed run or an older build; the relay keeps only the newest kind 0,
+  // so one republish fixes the phone's view of the thread.
+  if (!seeding && !sync.phoneRunActive && sync.queue.length === 0) {
+    void setPhoto(relay, state, defaultPhoto(state)).catch((err) =>
+      debug("connect: photo restore failed", String(err)),
+    );
+  }
+
   relay.subscribe([{ kinds: [1059], "#p": [state.topicPubkey] }], {
     onevent: (event) => {
       const s = sync;
       debug("onevent: got event", event.id.slice(0, 12));
       if (!s) return;
-      // A live phone message means a reply is owed. Show the hourglass the
-      // moment it is queued, not when the run starts: the queue can wait
-      // minutes behind a busy run, and a silent thread looks dead.
-      if (!s.seeding && s.hourglass !== true) {
-        s.hourglass = true;
-        void setPhoto(s.relay, s.state, WORKING_PHOTO_URL).catch((err) =>
-          debug("onevent: hourglass photo failed", String(err)),
-        );
-      }
       if (s.seeding) {
         // First connect: record existing wraps as seen, deliver none.
         s.seen.add(event.id);
@@ -521,7 +522,26 @@ async function connect(pi: ExtensionAPI): Promise<void> {
       }
       if (s.seen.has(event.id)) {
         debug("onevent: skip, already seen");
+        // Self-heal: a reconnect re-delivers the whole inbox, so an hourglass
+        // with no run in flight and nothing queued is stale — a leftover from
+        // a crash or an older build. Restore the topic's own photo.
+        if (s.hourglass && !s.phoneRunActive && s.queue.length === 0) {
+          s.hourglass = false;
+          void setPhoto(s.relay, s.state, defaultPhoto(s.state)).catch((err) =>
+            debug("onevent: stale hourglass cleared", String(err)),
+          );
+        }
         return;
+      }
+      // A NEW phone message means a reply is owed. Show the hourglass the
+      // moment it is queued, not when the run starts: the queue can wait
+      // minutes behind a busy run, and a silent thread looks dead. Already
+      // seen wraps are re-delivered on every reconnect and never reach here.
+      if (!s.hourglass) {
+        s.hourglass = true;
+        void setPhoto(s.relay, s.state, WORKING_PHOTO_URL).catch((err) =>
+          debug("onevent: hourglass photo failed", String(err)),
+        );
       }
       const message = readDirectMessage(event, s.state);
       if (!message) return;
