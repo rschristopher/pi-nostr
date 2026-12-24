@@ -339,6 +339,39 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 const THINKING_TAIL_LINES = 6;
 let thinkingTail: string[] = [];
 
+// notifyPhone sends one text to the phone over the relay, outbound only, so
+// it can never re-enter the agent. It reads the module-level sync, which the
+// connect function keeps current, and swallows send failures: a missed
+// confirmation is better than a crashed subscription handler.
+async function notifyPhone(text: string): Promise<void> {
+  const s = sync;
+  if (!s) return;
+  try {
+    await sendDirectMessage(s.relay, text, s.state);
+  } catch (err) {
+    debug("notifyPhone: send failed", String(err));
+  }
+}
+
+// statusReport builds the status reply from the live session state: idle or
+// running, the queued-message count, and the captured thinking tail. It is
+// pure string building over in-memory state, so it can be called from the
+// relay subscription at any moment, even mid-run.
+function statusReport(): string {
+  const running = latestCtx ? !latestCtx.isIdle() : false;
+  const queued = sync ? sync.queue.length : 0;
+  let report = running ? "Status: running." : "Status: idle.";
+  if (queued > 0) {
+    report += ` ${queued} message(s) queued.`;
+  }
+  if (running && thinkingTail.length > 0) {
+    report += "\nLast thinking:\n" + thinkingTail.join("\n");
+  } else if (running) {
+    report += " No thinking text captured yet.";
+  }
+  return report;
+}
+
 let latestCtx: {
   isIdle(): boolean;
   hasPendingMessages(): boolean;
@@ -565,7 +598,20 @@ async function connect(pi: ExtensionAPI): Promise<void> {
       // not light the hourglass. The input hook handles it and clears any
       // stale photo itself.
       const body = messageTextOf(event, s.state);
-      if (body && CONTROL_WORDS.has(commandWordOf(body))) {
+      const word = body ? commandWordOf(body) : "";
+      if (word === "status") {
+        // status is answered here, on the relay subscription, not through the
+        // input hook: the hook only runs once Pi processes the message, which
+        // is after the current turn settles, so a status sent mid-run would
+        // always report idle. Answering from the subscription reads the live
+        // session state the moment the wrap arrives.
+        s.seen.add(event.id);
+        appendSeenMessage(s.state.dir, event.id);
+        debug("onevent: status answered from the subscription");
+        void notifyPhone(statusReport());
+        return;
+      }
+      if (word && CONTROL_WORDS.has(word)) {
         debug("onevent: phone command, no hourglass");
       } else if (!s.hourglass) {
         s.hourglass = true;
@@ -804,18 +850,6 @@ export default function (pi: ExtensionAPI) {
     }, 1000);
   };
 
-  // notifyPhone sends a confirmation to the phone, outbound only. It never
-  // re-enters the agent, so it can never loop.
-  const notifyPhone = async (text: string): Promise<void> => {
-    const s = sync;
-    if (!s) return;
-    try {
-      await sendDirectMessage(s.relay, text, s.state);
-    } catch (err) {
-      debug("command: phone confirmation failed", String(err));
-    }
-  };
-
   pi.on("input", async (event, ctx) => {
     const text = event.text.trim();
     const bare = text.startsWith(PREFIX) ? text.slice(PREFIX.length).trim() : text;
@@ -907,24 +941,13 @@ export default function (pi: ExtensionAPI) {
     }
 
     if (cmd === "status") {
-      // The session snapshot: idle or running, and when running, the last
-      // captured lines of assistant text. Completely deterministic: it reads
-      // the session's own state and the tail captured from message_update.
-      // No model call, no pane scraping, no waiting for the run to settle.
+      // Fallback for the TUI path: the phone path answers status from the
+      // relay subscription in onevent, the moment the wrap arrives, so it
+      // reports the live state even mid-run. The input hook only fires once
+      // Pi processes the message — after the current turn settles — which is
+      // why the subscription is the primary answer.
       debug("input: phone status requested");
-      const ctx = latestCtx;
-      const running = ctx ? !ctx.isIdle() : false;
-      const queued = s.queue.length;
-      let reply = running ? "Status: running." : "Status: idle.";
-      if (queued > 0) {
-        reply += ` ${queued} message(s) queued.`;
-      }
-      if (running && thinkingTail.length > 0) {
-        reply += "\nLast thinking:\n" + thinkingTail.join("\n");
-      } else if (running) {
-        reply += " No thinking text captured yet.";
-      }
-      void notifyPhone(reply);
+      void notifyPhone(statusReport());
       return { action: "handled" };
     }
 
