@@ -701,7 +701,8 @@ export default function (pi: ExtensionAPI) {
     "help - list these commands (/help)\n" +
     "reload - reload extensions and skills (/reload-runtime)\n" +
     "restart - restart all Pi sessions (/restart)\n" +
-    "restore - restore tmux windows for the active topics (/restore)";
+    "restore - restore tmux windows for the active topics (/restore)\n" +
+    "stop - interrupt the running turn immediately, like Esc (no slash twin)";
 
   // Every phone command has exactly one implementation. Most are slash
   // command handlers: the bare-word input hook translates the word into the
@@ -849,6 +850,25 @@ export default function (pi: ExtensionAPI) {
           void pi.sendUserMessage("/reload-runtime", { expandPromptTemplates: true });
         })();
       });
+      return { action: "handled" };
+    }
+
+    if (cmd === "stop") {
+      // The interrupt: the one command that does NOT wait for the run to
+      // settle. ctx.abort() stops the active turn immediately, exactly like
+      // the Esc key; the run then goes through agent_end to agent_settled
+      // with aborted set, and the settled handler skips the half-baked reply
+      // and restores the photo when the queue is empty. An abort with nothing
+      // running is reported as such, so the word is never silent.
+      debug("input: phone stop -> ctx.abort()");
+      const wasRunning = latestCtx ? !latestCtx.isIdle() : false;
+      if (latestCtx) {
+        latestCtx.abort();
+      }
+      s.phoneRunActive = false;
+      s.phoneRunTexts = [];
+      s.phoneRunError = null;
+      void notifyPhone(wasRunning ? "Stopped the running turn." : "Already idle; nothing to stop.");
       return { action: "handled" };
     }
 
