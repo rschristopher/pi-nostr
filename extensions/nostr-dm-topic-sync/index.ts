@@ -289,6 +289,9 @@ interface Sync {
   seeding: boolean;
   // FIFO of messages waiting to be delivered, in order.
   queue: PendingMessage[];
+  // True while the hourglass photo should be showing: from the moment a
+  // phone message is queued until the run that answers the queue settles.
+  hourglass: boolean;
   phoneRunActive: boolean;
   phoneRunTexts: string[];
   // The errorMessage of a failed model call in this phone run, when the run
@@ -449,6 +452,7 @@ async function connect(pi: ExtensionAPI): Promise<void> {
     loadingHistory: true,
     seeding,
     queue: [],
+    hourglass: false,
     phoneRunActive: false,
     phoneRunTexts: [],
     phoneRunError: null,
@@ -501,6 +505,15 @@ async function connect(pi: ExtensionAPI): Promise<void> {
       const s = sync;
       debug("onevent: got event", event.id.slice(0, 12));
       if (!s) return;
+      // A live phone message means a reply is owed. Show the hourglass the
+      // moment it is queued, not when the run starts: the queue can wait
+      // minutes behind a busy run, and a silent thread looks dead.
+      if (!s.seeding && s.hourglass !== true) {
+        s.hourglass = true;
+        void setPhoto(s.relay, s.state, WORKING_PHOTO_URL).catch((err) =>
+          debug("onevent: hourglass photo failed", String(err)),
+        );
+      }
       if (s.seeding) {
         // First connect: record existing wraps as seen, deliver none.
         s.seen.add(event.id);
@@ -597,10 +610,9 @@ function drain(pi: ExtensionAPI): void {
   debug("drain: delivering", next.id.slice(0, 12), JSON.stringify(next.text).slice(0, 60));
   s.phoneRunActive = true;
   s.phoneRunTexts = [];
-  // The hourglass photo says "a reply is on the way" while the run works.
-  void setPhoto(s.relay, s.state, WORKING_PHOTO_URL).catch((err) =>
-    debug("drain: hourglass photo failed", String(err)),
-  );
+  // The hourglass is already showing from the moment the message was queued;
+  // it stays up until the run that answers the queue settles. Nothing to do
+  // here.
   // expandPromptTemplates stays off, so the text is literal.
   void pi.sendUserMessage(PREFIX + next.text);
 }
@@ -1027,12 +1039,18 @@ export default function (pi: ExtensionAPI) {
         }
       }
       // The hourglass ends when the reply is out, the run was aborted, or
-      // there was nothing to send. A reply handed to pendingPhoneRun keeps
-      // the hourglass until the next connect publishes it and restores.
-      if (!replyPending) {
+      // there was nothing to send — but only when the queue is empty: more
+      // queued messages mean the thread is still owed replies, so the
+      // hourglass stays up until the last of them is answered.
+      // A reply handed to pendingPhoneRun keeps the hourglass until the next
+      // connect publishes it and restores.
+      if (!replyPending && s.queue.length === 0) {
+        s.hourglass = false;
         void setPhoto(s.relay, s.state, defaultPhoto(s.state)).catch((err) =>
           debug("agent_settled: photo restore failed", String(err)),
         );
+      } else if (!replyPending) {
+        debug("agent_settled: queue not empty, hourglass stays");
       }
     } else if (!s && pendingPhoneRun) {
       // The run settled while the relay was down. Remember that; the next
