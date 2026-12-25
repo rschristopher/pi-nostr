@@ -611,16 +611,18 @@ async function connect(pi: ExtensionAPI): Promise<void> {
       // moment it is queued, not when the run starts: the queue can wait
       // minutes behind a busy run, and a silent thread looks dead. Already
       // seen wraps are re-delivered on every reconnect and never reach here.
-      // A phone command is not a message: it owes no model reply, so it must
-      // not light the hourglass. The input hook handles it and clears any
-      // stale photo itself.
       const body = messageTextOf(event, s.state);
       const word = body ? commandWordOf(body) : "";
+
+      // Phone commands are answered here, on the relay subscription, before
+      // anything else — including the history-buffering branch below. The
+      // input hook only fires once Pi processes the message, after the
+      // current turn settles, so help, stop, and status sent mid-run would
+      // otherwise wait their turn; and a command arriving during the initial
+      // history load must never be buffered like a normal message. A command
+      // owes no model reply, so it never lights the hourglass and never
+      // enters the queue.
       if (word === "help") {
-        // help is answered here, on the relay subscription, like status: the
-        // input hook only fires once Pi processes the message, after the
-        // current turn settles, so a help sent mid-run would wait its turn.
-        // The list is a constant; nothing here needs the agent.
         s.seen.add(event.id);
         appendSeenMessage(s.state.dir, event.id);
         debug("onevent: help answered from the subscription");
@@ -653,17 +655,18 @@ async function connect(pi: ExtensionAPI): Promise<void> {
         return;
       }
       if (word === "status") {
-        // status is answered here, on the relay subscription, not through the
-        // input hook: the hook only runs once Pi processes the message, which
-        // is after the current turn settles, so a status sent mid-run would
-        // always report idle. Answering from the subscription reads the live
-        // session state the moment the wrap arrives.
+        // status reads the live session state the moment the wrap arrives:
+        // the input hook would report the state after the turn ended.
         s.seen.add(event.id);
         appendSeenMessage(s.state.dir, event.id);
         debug("onevent: status answered from the subscription");
         void notifyPhone(statusReport());
         return;
       }
+      // Other control words (clear, compact, reload, restart, archive,
+      // restore) keep going through the input hook: they replace or restart
+      // the session and must be dispatched through Pi's command system. They
+      // are not messages, so they never light the hourglass either.
       if (word && CONTROL_WORDS.has(word)) {
         debug("onevent: phone command, no hourglass");
       } else if (!s.hourglass) {
