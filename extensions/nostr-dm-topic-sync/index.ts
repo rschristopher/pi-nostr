@@ -339,6 +339,23 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 const THINKING_TAIL_LINES = 6;
 let thinkingTail: string[] = [];
 
+// HELP_TEXT lists every phone command in two sections: the agent commands,
+// each with its slash twin, and the mobile-only commands, which have no slash
+// twin because they answer from the relay subscription instead of going
+// through the agent. Module scope so the subscription handler can use it.
+const HELP_TEXT =
+  "Agent commands (one word, case-insensitive; each has a slash twin):\n" +
+  "archive - archive this topic (profile, allowlist, move dir) (/archive)\n" +
+  "clear / reset - delete this session, start a fresh one (/clear)\n" +
+  "compact - compact the context (/compact)\n" +
+  "help - list these commands (/help)\n" +
+  "reload - reload extensions and skills (/reload-runtime)\n" +
+  "restart - restart all Pi sessions (/restart)\n" +
+  "restore - restore tmux windows for the active topics (/restore)\n" +
+  "\nMobile-only commands (no slash twin):\n" +
+  "status - report idle or running, plus the last lines of thinking\n" +
+  "stop - interrupt the running turn immediately, like Esc";
+
 // notifyPhone sends one text to the phone over the relay, outbound only, so
 // it can never re-enter the agent. It reads the module-level sync, which the
 // connect function keeps current, and swallows send failures: a missed
@@ -599,6 +616,42 @@ async function connect(pi: ExtensionAPI): Promise<void> {
       // stale photo itself.
       const body = messageTextOf(event, s.state);
       const word = body ? commandWordOf(body) : "";
+      if (word === "help") {
+        // help is answered here, on the relay subscription, like status: the
+        // input hook only fires once Pi processes the message, after the
+        // current turn settles, so a help sent mid-run would wait its turn.
+        // The list is a constant; nothing here needs the agent.
+        s.seen.add(event.id);
+        appendSeenMessage(s.state.dir, event.id);
+        debug("onevent: help answered from the subscription");
+        void notifyPhone(HELP_TEXT);
+        return;
+      }
+      if (word === "stop") {
+        // stop is the interrupt and must not wait: the input hook would only
+        // run after the current turn settles, which is exactly when an
+        // interrupt is useless. Abort here, the moment the wrap arrives.
+        s.seen.add(event.id);
+        appendSeenMessage(s.state.dir, event.id);
+        debug("onevent: stop answered from the subscription");
+        const wasRunning = latestCtx ? !latestCtx.isIdle() : false;
+        if (latestCtx) {
+          latestCtx.abort();
+        }
+        s.phoneRunActive = false;
+        s.phoneRunTexts = [];
+        s.phoneRunError = null;
+        // An aborted turn owes no reply, so an hourglass with an empty queue
+        // is stale the moment stop lands. Clear it here.
+        if (s.hourglass && s.queue.length === 0) {
+          s.hourglass = false;
+          void setPhoto(s.relay, s.state, defaultPhoto(s.state)).catch((err) =>
+            debug("onevent: stop cleared the hourglass", String(err)),
+          );
+        }
+        void notifyPhone(wasRunning ? "Stopped the running turn." : "Already idle; nothing to stop.");
+        return;
+      }
       if (word === "status") {
         // status is answered here, on the relay subscription, not through the
         // input hook: the hook only runs once Pi processes the message, which
@@ -790,18 +843,8 @@ export default function (pi: ExtensionAPI) {
   // a control word, so the hook cannot re-fire on a dispatch. Confirmations
   // go out as sendDirectMessage to the phone relay (outbound, never re-enters
   // the agent).
-  const HELP_TEXT =
-    "Agent commands (one word, case-insensitive; each has a slash twin):\n" +
-    "archive - archive this topic (profile, allowlist, move dir) (/archive)\n" +
-    "clear / reset - delete this session, start a fresh one (/clear)\n" +
-    "compact - compact the context (/compact)\n" +
-    "help - list these commands (/help)\n" +
-    "reload - reload extensions and skills (/reload-runtime)\n" +
-    "restart - restart all Pi sessions (/restart)\n" +
-    "restore - restore tmux windows for the active topics (/restore)\n" +
-    "\nMobile-only commands (no slash twin):\n" +
-    "status - report idle or running, plus the last lines of thinking\n" +
-    "stop - interrupt the running turn immediately, like Esc";
+  // HELP_TEXT lives at module scope (see above): the relay subscription
+  // answers help directly, and the input hook keeps a fallback for the TUI.
 
   // Every phone command has exactly one implementation. Most are slash
   // command handlers: the bare-word input hook translates the word into the
