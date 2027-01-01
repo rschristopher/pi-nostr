@@ -1200,22 +1200,32 @@ export default function (pi: ExtensionAPI) {
     const message = (event as { message?: { role?: string; content?: unknown } }).message;
     if (!message || message.role !== "assistant") return;
     const content = Array.isArray(message.content) ? message.content : [];
+    // Only the block the stream is writing right now is live output. A
+    // finished text block from an earlier part of the run is history, not
+    // thinking, and must not be reported as "Last thinking"; the assistant
+    // text of the run stays out of status entirely.
+    const ame = (event as { assistantMessageEvent?: { type?: string; contentIndex?: number } }).assistantMessageEvent;
+    const liveIndex = ame && typeof ame.contentIndex === "number" ? ame.contentIndex : -1;
     let text = "";
     let streamingTool: { id?: string; name?: string } | null = null;
-    for (const block of content) {
-      const b = block as { type?: string; text?: string; id?: string; name?: string };
-      if (b && (b.type === "text" || b.type === "thinking") && typeof b.text === "string") {
-        text += b.text;
+    for (let i = 0; i < content.length; i++) {
+      const block = content[i] as { type?: string; text?: string; id?: string; name?: string };
+      if (!block) continue;
+      if (block.type === "toolCall" && typeof block.name === "string") {
+        streamingTool = { id: block.id, name: block.name };
       }
-      if (b && b.type === "toolCall" && typeof b.name === "string") {
-        streamingTool = { id: b.id, name: b.name };
+      if ((block.type === "text" || block.type === "thinking") && typeof block.text === "string") {
+        if (liveIndex === -1 || i === liveIndex) text += block.text;
       }
     }
     if (text.trim().length > 0) {
       const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
       thinkingTail = lines.slice(-THINKING_TAIL_LINES);
     }
+    // A new tool call means the text captured so far is finished: clear the
+    // tail so status never shows a previous reply as the current thinking.
     if (streamingTool && streamingTool.id && streamingTool.name && !completedToolCalls.has(streamingTool.id)) {
+      thinkingTail = [];
       activeTool = streamingTool.name;
     }
   });
@@ -1227,6 +1237,7 @@ export default function (pi: ExtensionAPI) {
   // completedToolCalls so later streaming updates do not re-set it.
   pi.on("tool_execution_start", (event) => {
     const e = event as { toolName?: string };
+    thinkingTail = [];
     activeTool = e.toolName ?? null;
   });
 
