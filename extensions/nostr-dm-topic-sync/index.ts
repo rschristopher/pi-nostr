@@ -335,9 +335,15 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 // thinkingTail holds the last few non-empty lines of the streaming assistant
 // text, captured from message_update events. The status command reads it to
 // show what the running turn is saying, completely deterministically: no
-// model call, no pane scraping, just the captured tail.
+// model call, no pane scraping, just the captured tail. It is only replaced
+// when an update actually carries text; a tool-call-only update keeps the
+// previous tail instead of wiping it, so status mid-tool-run still shows the
+// last words the turn said. activeTool holds the tool name the turn is
+// executing right now, set from streaming tool calls and cleared when the
+// tool result completes, so status can say what the running turn is doing.
 const THINKING_TAIL_LINES = 6;
 let thinkingTail: string[] = [];
+let activeTool: string | null = null;
 
 // HELP_TEXT lists every phone command in two sections: the agent commands,
 // each with its slash twin, and the mobile-only commands, which have no slash
@@ -381,9 +387,12 @@ function statusReport(): string {
   if (queued > 0) {
     report += ` ${queued} message(s) queued.`;
   }
+  if (activeTool) {
+    report += `\nRunning: ${activeTool}.`;
+  }
   if (running && thinkingTail.length > 0) {
     report += "\nLast thinking:\n" + thinkingTail.join("\n");
-  } else if (running) {
+  } else if (running && !activeTool) {
     report += " No thinking text captured yet.";
   }
   return report;
@@ -1163,6 +1172,8 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     teardown();
     pendingPhoneRun = null;
+    thinkingTail = [];
+    activeTool = null;
     if (watcher) {
       watcher.close();
       watcher = null;
@@ -1172,8 +1183,10 @@ export default function (pi: ExtensionAPI) {
 
   // message_update fires for every streaming assistant token. Capture the
   // tail of the accumulated text so the status command can show what the
-  // running turn is saying. The handler only slices strings: no I/O, no
-  // model calls, nothing that can slow a stream or fail.
+  // running turn is saying. Tool-call-only updates keep the previous tail:
+  // the tail is only replaced when an update actually carries text. The
+  // handler only slices strings: no I/O, no model calls, nothing that can
+  // slow a stream or fail.
   pi.on("message_update", (event) => {
     const message = (event as { message?: { role?: string; content?: unknown } }).message;
     if (!message || message.role !== "assistant") return;
@@ -1183,8 +1196,22 @@ export default function (pi: ExtensionAPI) {
       const b = block as { type?: string; text?: string };
       if (b && b.type === "text" && typeof b.text === "string") text += b.text;
     }
-    const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-    thinkingTail = lines.slice(-THINKING_TAIL_LINES);
+    if (text.trim().length > 0) {
+      const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+      thinkingTail = lines.slice(-THINKING_TAIL_LINES);
+    }
+  });
+
+  // tool_execution_start and tool_execution_end track what the running turn
+  // is doing between text updates, so status can report the active tool
+  // instead of silence. tool_execution_end also fires for blocked and
+  // aborted calls, so the name never sticks after a run ends.
+  pi.on("tool_execution_start", (event) => {
+    activeTool = (event as { toolName?: string }).toolName ?? null;
+  });
+
+  pi.on("tool_execution_end", () => {
+    activeTool = null;
   });
 
   pi.on("agent_end", (event) => {
