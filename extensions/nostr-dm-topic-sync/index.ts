@@ -333,17 +333,21 @@ let watcher: fs.FSWatcher | null = null;
 let watchTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 // thinkingTail holds the last few non-empty lines of the streaming assistant
-// text, captured from message_update events. The status command reads it to
-// show what the running turn is saying, completely deterministically: no
-// model call, no pane scraping, just the captured tail. It is only replaced
-// when an update actually carries text; a tool-call-only update keeps the
-// previous tail instead of wiping it, so status mid-tool-run still shows the
-// last words the turn said. activeTool holds the tool name the turn is
-// executing right now, set from streaming tool calls and cleared when the
-// tool result completes, so status can say what the running turn is doing.
+// output — thinking blocks and text blocks alike — captured from
+// message_update events. The status command reads it to show what the running
+// turn is saying, completely deterministically: no model call, no pane
+// scraping, just the captured tail. It is only replaced when an update
+// actually carries output; a tool-call-only update keeps the previous tail
+// instead of wiping it, so status mid-tool-run still shows the last words
+// the turn said. activeTool holds the tool name the turn is working on right
+// now: the streaming toolCall block names it while its arguments stream, and
+// tool_execution_start confirms it; completedToolCalls keeps a finished call
+// from re-setting the name on later updates, because the streaming message
+// still carries the finished block. Both are cleared on session_shutdown.
 const THINKING_TAIL_LINES = 6;
 let thinkingTail: string[] = [];
 let activeTool: string | null = null;
+const completedToolCalls = new Set<string>();
 
 // HELP_TEXT lists every phone command in two sections: the agent commands,
 // each with its slash twin, and the mobile-only commands, which have no slash
@@ -1174,6 +1178,7 @@ export default function (pi: ExtensionAPI) {
     pendingPhoneRun = null;
     thinkingTail = [];
     activeTool = null;
+    completedToolCalls.clear();
     if (watcher) {
       watcher.close();
       watcher = null;
@@ -1182,35 +1187,52 @@ export default function (pi: ExtensionAPI) {
   });
 
   // message_update fires for every streaming assistant token. Capture the
-  // tail of the accumulated text so the status command can show what the
-  // running turn is saying. Tool-call-only updates keep the previous tail:
-  // the tail is only replaced when an update actually carries text. The
-  // handler only slices strings: no I/O, no model calls, nothing that can
-  // slow a stream or fail.
+  // tail of the accumulated output — thinking blocks and text blocks — so the
+  // status command can show what the running turn is saying, and read the
+  // streaming toolCall block so status can name the tool while its arguments
+  // stream, before tool_execution_start fires. Tool-call-only updates keep
+  // the previous tail: the tail is only replaced when an update actually
+  // carries output. A finished toolCall block still sits in the streaming
+  // message, so completedToolCalls stops it re-setting the name after the
+  // call ended. The handler only slices strings: no I/O, no model calls,
+  // nothing that can slow a stream or fail.
   pi.on("message_update", (event) => {
     const message = (event as { message?: { role?: string; content?: unknown } }).message;
     if (!message || message.role !== "assistant") return;
     const content = Array.isArray(message.content) ? message.content : [];
     let text = "";
+    let streamingTool: { id?: string; name?: string } | null = null;
     for (const block of content) {
-      const b = block as { type?: string; text?: string };
-      if (b && b.type === "text" && typeof b.text === "string") text += b.text;
+      const b = block as { type?: string; text?: string; id?: string; name?: string };
+      if (b && (b.type === "text" || b.type === "thinking") && typeof b.text === "string") {
+        text += b.text;
+      }
+      if (b && b.type === "toolCall" && typeof b.name === "string") {
+        streamingTool = { id: b.id, name: b.name };
+      }
     }
     if (text.trim().length > 0) {
       const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
       thinkingTail = lines.slice(-THINKING_TAIL_LINES);
+    }
+    if (streamingTool && streamingTool.id && streamingTool.name && !completedToolCalls.has(streamingTool.id)) {
+      activeTool = streamingTool.name;
     }
   });
 
   // tool_execution_start and tool_execution_end track what the running turn
   // is doing between text updates, so status can report the active tool
   // instead of silence. tool_execution_end also fires for blocked and
-  // aborted calls, so the name never sticks after a run ends.
+  // aborted calls, so the name never sticks after a run ends; the id joins
+  // completedToolCalls so later streaming updates do not re-set it.
   pi.on("tool_execution_start", (event) => {
-    activeTool = (event as { toolName?: string }).toolName ?? null;
+    const e = event as { toolName?: string };
+    activeTool = e.toolName ?? null;
   });
 
-  pi.on("tool_execution_end", () => {
+  pi.on("tool_execution_end", (event) => {
+    const id = (event as { toolCallId?: string }).toolCallId;
+    if (id) completedToolCalls.add(id);
     activeTool = null;
   });
 
